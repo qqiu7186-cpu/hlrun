@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { apiGet, apiPost } from '../api';
 import { ExperimentDetail, RunRow, VersionDetail } from '../types';
-import { changeLabel, fmt, fmtKpi, fmtPct, KPI_LABELS, reasonLabel } from '../format';
+import { changeLabel, fmt, fmtKpi, fmtPct, kpiLabel, reasonLabel } from '../format';
 import { navigate } from '../router';
 import { DiffView } from './DiffView';
 import { FailureBars } from './Charts';
@@ -12,12 +12,14 @@ export function VersionDrawer({
   run,
   onClose,
   onRollback,
+  kpiLabels,
 }: {
   expId: string;
   run: RunRow;
   detail: ExperimentDetail;
   onClose: () => void;
   onRollback: () => void;
+  kpiLabels?: Record<string, string>;
 }) {
   const [vd, setVd] = useState<VersionDetail | null>(null);
   const [tab, setTab] = useState<'diff' | 'files' | 'episodes'>('diff');
@@ -129,7 +131,7 @@ export function VersionDrawer({
               )}
               {run.kpis && Object.keys(run.kpis).length > 0 && (
                 <div className="mt-sm mb-xs flex-center wrap gap-sm text-xs">
-                  {Object.entries(run.kpis).slice(0, 5).map(([k, v]) => <span key={k}><span className="muted">{KPI_LABELS[k] || k}:</span> <b className="mono">{fmtKpi(k, Number(v))}</b></span>)}
+                  {Object.entries(run.kpis).slice(0, 5).map(([k, v]) => <span key={k}><span className="muted">{kpiLabel(k, kpiLabels)}:</span> <b className="mono">{fmtKpi(k, Number(v))}</b></span>)}
                 </div>
               )}
               <div className="mt-sm">

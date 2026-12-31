@@ -8,3 +8,5 @@ dist/
 web/node_modules/
 web/dist/
 .venv-3d/
+
+.venv-gym/

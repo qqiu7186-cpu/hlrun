@@ -25,11 +25,16 @@ def build_session_task_text(
     env_name = (evidence.get("environment") or {}).get("name", "breakout")
     is_probe_env = env_name == "ant"
     contract = (evidence.get("environment") or {}).get("observation_contract", "")
+    domain_ctx = evidence.get("domain_context") or ""
+    domain_section = f"## 领域背景与动力学/业务知识（任务作者提供）\n{domain_ctx}\n\n" if domain_ctx else ""
+    obj_info = evidence.get("task_objective") or {}
+    obj_section = f"适应度目标：指标 `{obj_info.get('fitness_metric', 'score_mean')}`，优化方向 `{obj_info.get('direction', 'maximize')}`（fitness 字段已归一化为越大越好）。\n" if obj_info else ""
     return f"""# Heuristic Learning 任务：迭代维护一套 Heuristic System（HS）
 
 你不是在训练神经网络权重，也没有奖励模型参数。你要像工程师一样直接维护、修改并改进一套程序策略系统（Heuristic System）。
 这是第 {iteration or '?'} 轮 HL 迭代。
-
+{obj_section}
+{domain_section}
 ## 你的工作目录（独立 Git worktree）
 `{repo_path}`
 
@@ -38,6 +43,7 @@ def build_session_task_text(
 - `state_detector.py`：显式状态表示与检测器（可自由扩展特征、状态估计、缓存）
 - `controller.py`：规则、模式机、预测/规划与控制逻辑（HS 的主体，鼓励拆分为清晰的局部模块）
 - `config.yaml`：超参数/阈值（扁平 `key: value`，列表用英文逗号分隔字符串）
+- 若 `observation` 含 `action_space`：`type="discrete"` 时 `act` 返回整数 `0..n-1`；`type="box"` 时 `act` 返回与 `low`/`high` 等长的浮点列表（向量观测在 `observation['obs']`）
 - 若 `observation` 含 `actions` 候选动作列表，策略 `act` 返回值必须先做 `idx = max(0, min(idx, len(actions)-1))` 边界钳制，绝不返回越界索引
 - `memory.md`：**HS 的跨轮显式记忆文件**。请阅读它，并把本轮新确认的物理/环境事实、有效机制、已证伪假设和开放问题更新进去（同时压缩过时的内容，避免无限膨胀）
 - `tests/`：回归测试（`test_*.py` 必须全绿，禁止放水或删断言）与探针脚本（`probe_*.py`）

@@ -1,0 +1,22 @@
+{
+  "env": "gym:CartPole-v1",
+  "task_name": "CartPole 倒立摆平衡训练",
+  "template": "generic_policy",
+  "fitness_metric": "score_mean",
+  "direction": "maximize",
+  "success_min_return": 475.0,
+  "min_improvement_pct": 0.01,
+  "max_worst_regression": null,
+  "max_holdout_regression": null,
+  "constraints": {
+    "illegal_actions": "<=0"
+  },
+  "kpi_labels": {
+    "episode_return": "单局累计回报",
+    "mean_reward": "平均每步奖励"
+  },
+  "env_params": {
+    "max_steps": 500
+  },
+  "domain_prompt": "Gymnasium 经典控制环境 CartPole-v1：一根杆子铰接在小车上，每步奖励 +1，总回报即存活步数（满分 500）。observation['obs'] 是长度 4 的向量：[小车位置 x (安全阈值 ±2.4m), 小车速度 v, 杆子角度 theta (安全阈值 ±0.2095 rad), 角速度 omega]。动作空间为 Discrete(2)：动作 0 向左推车，动作 1 向右推车。终止原因 early_termination 表示角度或位置超界；time_limit 表示存活满 500 步未倒下。目标是用纯 Python 状态反馈控制律（如 PD / LQR / 状态分区规则 / 非线性补偿）使杆平衡并让小车位置收敛到原点附近。"
+}

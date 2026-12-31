@@ -10,6 +10,7 @@ from typing import Any
 
 from .replay import export_replay_html
 from .sandbox import SandboxConfig, SandboxExecutor
+from .task_spec import compute_fitness
 
 PLATFORM_VERSION = "hlrun/0.1.0"
 
@@ -71,6 +72,8 @@ def evaluate_policy(
     progress_callback=None,
     cancel_event=None,
     constraints: dict[str, Any] | None = None,
+    env_options: dict | None = None,
+    fitness_spec: dict | None = None,
 ) -> dict[str, Any]:
     def emit(payload: dict[str, Any]) -> None:
         if progress_callback is not None:
@@ -97,7 +100,7 @@ def evaluate_policy(
     else:
         test_outcomes = [
             sandbox.run_policy_tests(policy_snapshot, run_dir / "tests"),
-            sandbox.run_contract_checks(policy_snapshot, run_dir / "tests", env_name=env_name),
+            sandbox.run_contract_checks(policy_snapshot, run_dir / "tests", env_name=env_name, env_options=env_options),
         ]
     tests_passed = bool(test_outcomes) and all(t.returncode == 0 and not t.timed_out for t in test_outcomes)
     tests_timed_out = any(t.timed_out for t in test_outcomes) or (cancel_event is not None and cancel_event.is_set())
@@ -116,7 +119,7 @@ def evaluate_policy(
             summary = None
             outcome = sandbox.run_episode(
             policy_snapshot, seed, ep_raw, logs_dir,
-            env_name=env_name, domain_shift=(split in ("holdout", "audit")),
+            env_name=env_name, domain_shift=(split in ("holdout", "audit")), env_options=env_options,
         )
             cancelled_here = outcome.cancelled
         result_path = ep_raw / "episode_result.json"
@@ -225,8 +228,9 @@ def evaluate_policy(
         k: round(sum(float((ep.get("kpis") or {}).get(k, 0.0)) for ep in episodes) / max(1, len(episodes)), 4)
         for k in sorted(kpi_keys)
     }
+    fitness_val = compute_fitness({**metrics, "kpis": kpi_means}, fitness_spec) if fitness_spec else None
     violations = check_constraints(
-        {**metrics, **{f"kpi_{k}": v for k, v in kpi_means.items()}}, constraints
+        {"fitness": fitness_val, **metrics, **{f"kpi_{k}": v for k, v in kpi_means.items()}}, constraints
     ) if constraints else []
 
     result = {
@@ -251,6 +255,7 @@ def evaluate_policy(
         "cancelled": bool(cancel_event is not None and cancel_event.is_set()),
         "kpis": kpi_means,
         "constraint_violations": violations,
+        "fitness": fitness_val,
         "episodes": episodes,
     }
     if baseline is not None:

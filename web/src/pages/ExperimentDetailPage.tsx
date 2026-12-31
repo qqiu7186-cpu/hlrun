@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiGet, apiPost } from '../api';
 import { CompareDetail, ExperimentDetail, Job, RunRow } from '../types';
-import { changeLabel, fmt, fmtCompact, fmtKpi, fmtPct, fmtSigned, KPI_LABELS, reasonLabel, statusBadge } from '../format';
+import { changeLabel, fmt, fmtCompact, fmtKpi, fmtPct, fmtSigned, kpiLabel, reasonLabel, statusBadge } from '../format';
 import { navigate } from '../router';
 import { useStore } from '../store';
 import { ScoreCurve, FailureBars } from '../components/Charts';
@@ -208,7 +208,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
           <div>
             <h1 className="page-title mono mb-xs">{s.experiment_id}</h1>
             <div className="page-subtitle">
-              环境 <span className="mono">{s.environment === 'ant' ? '3D MuJoCo Ant' : 'Breakout'}</span>（{s.sandbox_backend} 沙盒）
+              环境 <span className="mono">{s.environment === 'ant' ? 'MuJoCo Ant (3D)' : s.environment === 'dispatch' ? '工业排产 (dispatch)' : s.environment}</span>（{s.sandbox_backend} 沙盒）
               <span className="meta-sep">|</span> dev 种子 {s.dev_seeds.length} 个
               <span className="meta-sep">|</span> 隐藏留出 {s.holdout_count} 个
               {s.busy && <span className="text-amber font-semibold" style={{ marginLeft: 8 }}>（有后台任务正在运行）</span>}
@@ -256,7 +256,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
               <div className="flex-center wrap gap-md">
                 {Object.entries(champKpis).map(([k, v]) => (
                   <div key={k} className="text-sm">
-                    <span className="muted">{KPI_LABELS[k] || k}：</span>
+                    <span className="muted">{kpiLabel(k, s.task_spec?.kpi_labels)}：</span>
                     <b className="mono text-ink">{fmtKpi(k, Number(v))}</b>
                   </div>
                 ))}
@@ -583,6 +583,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
           expId={expId}
           run={selectedRun}
           detail={detail}
+          kpiLabels={s.task_spec?.kpi_labels}
           onClose={() => setSelectedRun(null)}
           onRollback={() => { loadDetail(); notify('success', '已回滚 champion 指针'); }}
         />

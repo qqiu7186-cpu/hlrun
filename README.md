@@ -1,6 +1,6 @@
-# HLRun — 启发式学习（Heuristic Learning）智能体策略进化沙盒
+# HLRun — 通用启发式学习（Heuristic Learning）训练平台
 
-> 让 Coding Agent 在安全、可复现、可回滚的环境中，持续修改、测试和进化一个**纯代码策略系统（Heuristic System）**——学习发生在代码、测试、日志和 Git 历史里，而不是模型权重里。
+> 一个**领域无关的通用启发式学习训练平台**：用声明式 `task_spec`、Gymnasium 生态（`gym:<EnvID>`）或自定义 Python 环境插件接入任意任务，让 Coding Agent 在安全、可复现、可回滚的环境中持续修改、测试和进化**纯代码策略系统（Heuristic System）**——学习发生在代码、测试、日志、记忆和 Git 历史里，而不是神经网络权重里。
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python >= 3.11](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/)
@@ -27,7 +27,7 @@
 
 > **真实 HL 实验实录（非硬编码剧本）**：[`docs/REAL_HL_EXPERIMENT.md`](docs/REAL_HL_EXPERIMENT.md) —— 由独立的真实 LLM Coding Agent 会话通过 `session` 桥接连续迭代 Breakout：自主发现轨迹预测与破循环击球，后又自行用 BFS 证明部分种子首球物理极限并主动选择 `refactor` 压缩代码复杂度；全新 50 个未见种子通关率从 **8% 提升到 84%**、超时率 **36% → 0%**。
 
-**[English quick summary](#english-quick-start)** ｜ [原型源码级调研](docs/PROTOTYPES.md) ｜ [架构与契约](docs/ARCHITECTURE.md) ｜ [安全模型](docs/SECURITY.md) ｜ [落地与接入手册](docs/DEPLOYMENT.md) ｜ [Agent 接入指南](docs/AGENT_INTEGRATION.md) ｜ [路线图](docs/ROADMAP.md)
+**[English quick summary](#english-quick-start)** ｜ [原型源码级调研](docs/PROTOTYPES.md) ｜ [架构与契约](docs/ARCHITECTURE.md) ｜ [安全模型](docs/SECURITY.md) ｜ [通用任务规范](docs/UNIVERSAL_TASKS.md) ｜ [落地与接入手册](docs/DEPLOYMENT.md) ｜ [Agent 接入指南](docs/AGENT_INTEGRATION.md) ｜ [路线图](docs/ROADMAP.md)
 
 ---
 
@@ -179,9 +179,10 @@ hlrun agent improve latest --max-iterations 5
 如果你的目标不是看演示，而是把 HL 用到自己的产线、排产、库存、调度或仿真控制上，直接按这四步走（详见 **[落地与生产部署手册 `docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)**）：
 
 1. **包装你的业务系统为 `Environment`**：继承 `hlrun.envs.Environment` 实现 `reset / step / is_valid_action` 和 `episode_kpis()`（业务 KPI 会自动进入实验报告与约束门禁）。可以直接选内置的 `dispatch`（异构机台排产，含换线成本与旺季订单潮）或 `examples/custom_env_plugin.py`（库存补货插件）上手，也可以传任意 `自定义文件.py:类名`。
-2. **设置业务硬约束 `constraints`**：例如 `{"kpi_on_time_rate": ">=0.50", "illegal_actions": "<=0"}`。候选策略只要违反任意一条，**即使总分变高也一票否决回滚**；隐藏留出集（如旺季高峰负载域偏移）同样校验约束，专门拦截“在 dev 好看、上了高峰就崩”的过拟合规则。
-3. **接模型 API 全自动跑（`--agent api`）**：内置 `OpenAICompatAgent` 兼容 DeepSeek、OpenAI、通义、Ollama、vLLM，平台代模型写文件并自动核对 git diff，单测或源码审计失败自动回喂模型自修复，自动记录 token 成本和美元预算（`--max-api-cost-usd` 超限熔断）。API 密钥只走环境变量或后台内存，**绝不写入磁盘账本**。
-4. **Docker 部署平台**：`docker compose up -d --build`（或 `docker build -f docker/Dockerfile.platform`），挂载持久数据卷后即可在团队内网访问 Web 控制台。
+2. **用声明式 `task_spec` 定义任意任务目标（含最小化方向与 Gymnasium 直连）**：详见 **[通用任务规范手册 `docs/UNIVERSAL_TASKS.md`](docs/UNIVERSAL_TASKS.md)**。支持 `gym:<EnvID>` 直接接入所有 Gymnasium 离散/Box 环境、`direction: "minimize"` 最小化成本/误差任务、`fitness_metric: "kpi_xxx"` 直接优化业务 KPI、`domain_prompt` 注入领域知识、按相对比例提升阈值 `min_improvement_pct` 门禁，以及所有非图形化环境的**通用时序折线回放**（无需写前端代码）。
+3. **设置业务硬约束 `constraints`**：例如 `{"kpi_on_time_rate": ">=0.50", "illegal_actions": "<=0"}`。候选策略只要违反任意一条，**即使总分变高也一票否决回滚**；隐藏留出集（如旺季高峰负载域偏移）同样校验约束，专门拦截“在 dev 好看、上了高峰就崩”的过拟合规则。
+4. **接模型 API 全自动跑（`--agent api`）**：内置 `OpenAICompatAgent` 兼容 DeepSeek、OpenAI、通义、Ollama、vLLM，平台代模型写文件并自动核对 git diff，单测或源码审计失败自动回喂模型自修复，自动记录 token 成本和美元预算（`--max-api-cost-usd` 超限熔断）。API 密钥只走环境变量或后台内存，**绝不写入磁盘账本**。
+5. **Docker 部署平台**：`docker compose up -d --build`（或 `docker build -f docker/Dockerfile.platform`），挂载持久数据卷后即可在团队内网访问 Web 控制台。
 
 最快体验“接真实模型 API 跑一次排产优化”：
 

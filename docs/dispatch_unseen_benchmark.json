@@ -1,0 +1,66 @@
+{
+  "v1_dev_unseen": {
+    "score_mean": -2384.88,
+    "score_std": 9397.664,
+    "score_worst": -28440.0,
+    "success_rate": 0.2,
+    "failure_reasons": {
+      "deadline_misses": 40
+    },
+    "kpis": {
+      "avg_tardiness": 9.832,
+      "completed_jobs": 91.04,
+      "illegal_actions": 0.0,
+      "on_time_rate": 0.4908,
+      "setup_cost": 726.96,
+      "setups": 60.58
+    }
+  },
+  "v4_dev_unseen": {
+    "score_mean": 16395.66,
+    "score_std": 1518.652,
+    "score_worst": 12981.0,
+    "success_rate": 1.0,
+    "failure_reasons": {},
+    "kpis": {
+      "avg_tardiness": 0.0714,
+      "completed_jobs": 104.92,
+      "illegal_actions": 0.0,
+      "on_time_rate": 0.9776,
+      "setup_cost": 298.32,
+      "setups": 24.86
+    }
+  },
+  "v1_peak_unseen": {
+    "score_mean": -35115.9,
+    "score_std": 15988.687,
+    "score_worst": -69961.0,
+    "success_rate": 0.0,
+    "failure_reasons": {
+      "deadline_misses": 30
+    },
+    "kpis": {
+      "avg_tardiness": 27.811,
+      "completed_jobs": 92.9667,
+      "illegal_actions": 0.0,
+      "on_time_rate": 0.2369,
+      "setup_cost": 728.8,
+      "setups": 60.7333
+    }
+  },
+  "v4_peak_unseen": {
+    "score_mean": 19174.233,
+    "score_std": 1752.06,
+    "score_worst": 15850.0,
+    "success_rate": 1.0,
+    "failure_reasons": {},
+    "kpis": {
+      "avg_tardiness": 0.1842,
+      "completed_jobs": 109.1333,
+      "illegal_actions": 0.0,
+      "on_time_rate": 0.9554,
+      "setup_cost": 322.8,
+      "setups": 26.9
+    }
+  }
+}

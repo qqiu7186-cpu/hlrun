@@ -512,6 +512,7 @@ class JobManager:
                         max_workers=int(create_params.get("max_workers", 4)),
                         experiment_id=create_params.get("name") or None,
                         constraints=create_params.get("constraints"),
+                        task_spec=create_params.get("task_spec"),
                         progress_callback=progress_cb,
                         cancel_event=cancel_event,
                     )

@@ -61,10 +61,35 @@ function draw3d(f) {
   ctx.fillStyle = '#f8fafc'; ctx.beginPath(); ctx.arc(t[0], t[1], 11 * t[2], 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = '#94a3b8'; ctx.font = '12px sans-serif'; ctx.fillText('step ' + f.step + '  score ' + f.score + '  dist ' + f.dist + 'm', 12, 20);
 }
+
+function drawSubplot(top, height, key, color, title) {
+  const padL = 64, padR = 18, padT = 20, padB = 20, pw = 640-padL-padR, ph = height-padT-padB;
+  let lo = Infinity, hi = -Infinity;
+  d.frames.forEach(f => { const v = Number(f[key]||0); if (v<lo) lo=v; if (v>hi) hi=v; });
+  if (lo === hi) { lo -= 1; hi += 1; }
+  ctx.strokeStyle = '#e4e7eb'; ctx.lineWidth = 1; ctx.font = '11px monospace'; ctx.fillStyle = '#5f6874';
+  for (let g=0; g<=2; g++) { const val = hi - (hi-lo)*g/2, y = top+padT+ph*g/2; ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(640-padR,y); ctx.stroke(); ctx.fillText(val.toFixed(Math.abs(val)>=10?1:3), 4, y+4); }
+  ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.beginPath();
+  d.frames.forEach((f, i) => { const x = padL + (d.frames.length>1 ? i/(d.frames.length-1)*pw : 0), y = top+padT+ph-(Number(f[key]||0)-lo)/(hi-lo)*ph; if (i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); });
+  ctx.stroke();
+  const x = padL + (d.frames.length>1 ? idx/(d.frames.length-1)*pw : 0);
+  ctx.strokeStyle = '#868e96'; ctx.setLineDash([3,3]); ctx.beginPath(); ctx.moveTo(x, top+padT); ctx.lineTo(x, top+padT+ph); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = '#212529'; ctx.font = '12px sans-serif'; ctx.fillText(title, padL+6, top+14);
+}
+function drawMetrics() {
+  cv.width = 640; cv.height = 360;
+  ctx.fillStyle = '#f8f9fa'; ctx.fillRect(0, 0, 640, 360);
+  const keys = Object.keys(d.frames[0] || {}).filter(k => k !== 'step' && k !== 'score' && k !== 'episode_return' && typeof d.frames[0][k] === 'number');
+  const sub = keys.includes('s0') ? 's0' : (keys[0] || 'score');
+  drawSubplot(4, 175, ('episode_return' in (d.frames[0]||{}) ? 'episode_return' : 'score'), '#0066cc', '累计指标');
+  drawSubplot(182, 170, sub, '#d9480f', '状态维度: ' + sub);
+}
+
 const palette = ['#e74c3c','#e67e22','#f1c40f','#2ecc71','#3498db'];
 function draw(){
   const f = d.frames[idx];
   if (d.view_kind === '3d') { draw3d(f); }
+  else if (d.view_kind === 'metrics') { drawMetrics(); return; }
   else {
     ctx.fillStyle='#0e1220'; ctx.fillRect(0,0,520,360);
     ctx.save(); ctx.scale(520/d.width, 360/d.height);

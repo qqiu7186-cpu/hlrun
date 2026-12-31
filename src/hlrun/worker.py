@@ -33,6 +33,7 @@ def run_episode(
     output_dir: str,
     max_steps: int | None = None,
     domain_shift: bool = False,
+    env_options: dict | None = None,
 ) -> dict:
     sys.path.insert(0, src_root)
     from hlrun.config import load_simple_yaml
@@ -49,6 +50,9 @@ def run_episode(
         env_kwargs["max_steps"] = max_steps
     if domain_shift and env_name != "breakout":
         env_kwargs["domain_shift"] = True
+    for k, v in (env_options or {}).items():
+        if v is not None:
+            env_kwargs.setdefault(k, v)
     env = make_env(env_name, **env_kwargs)
 
     traj_meta: dict = {}
@@ -89,7 +93,7 @@ def run_episode(
             if info.get("wall_bounce") or info.get("paddle_bounce") or info.get("brick_hit"):
                 events.append(
                     {
-                        "step": env.step_count,
+                        "step": int(getattr(env, "step_count", 0)),
                         "type": "paddle_bounce" if info.get("paddle_bounce") else ("wall_bounce" if info.get("wall_bounce") else "brick_hit"),
                         "ball_x": info.get("ball_x"),
                         "ball_y": info.get("ball_y"),
@@ -145,7 +149,7 @@ def run_episode(
         "truncated": truncated,
         "termination_reason": termination_reason,
         "success": last_success,
-        "illegal_actions": env.illegal_actions,
+        "illegal_actions": int(getattr(env, "illegal_actions", 0)),
         "direction_flips": getattr(env, "direction_flips", 0),
         "bricks_cleared": bricks_cleared,
         "total_bricks": initial_bricks_count or 0,
@@ -170,6 +174,7 @@ def main() -> None:
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--domain-shift", action="store_true")
+    parser.add_argument("--env-options", default="{}")
     args = parser.parse_args()
     run_episode(
         args.src_root,
@@ -179,6 +184,7 @@ def main() -> None:
         args.output_dir,
         args.max_steps,
         args.domain_shift,
+        json.loads(args.env_options or "{}"),
     )
 
 

@@ -13,7 +13,8 @@ from hlrun.ledger import Ledger
 from hlrun.openai_agent import OpenAICompatAgent
 from hlrun.orchestrator import ExperimentManager
 
-GOOD_SLACK_CONTROLLER = '''"""Slack + priority + changeover aware dispatch rule (generated test payload)."""
+GOOD_SLACK_CONTROLLER = '''"""Compact ATCS joint (machine, job) rule: urgency x throughput x setup penalty."""
+import math
 
 
 def build_controller(config):
@@ -23,9 +24,6 @@ def build_controller(config):
 class SlackController:
     def __init__(self, config):
         self.config = dict(config)
-        self.pw = float(config.get("priority_weight", 3.5))
-        self.cw = float(config.get("switchover_penalty", 2.0))
-        self.dw = float(config.get("duration_weight", 1.0))
 
     def reset(self):
         pass
@@ -33,14 +31,15 @@ class SlackController:
     def select(self, state):
         actions = state["actions"]
         best_i = len(actions) - 1
-        best_score = float("inf")
+        best_u = -1e18
         for i, a in enumerate(actions):
             if a.get("type") != "dispatch":
                 continue
-            slack = float(a.get("due_in", 30)) - float(a.get("duration_est", 8)) * 1.1
-            score = slack - self.pw * float(a.get("priority", 1)) + self.cw * float(a.get("changeover", 0))
-            if score < best_score:
-                best_score = score
+            dur = max(1.0, float(a.get("duration_est", 8)))
+            slack = max(0.0, float(a.get("due_in", 30)) - dur)
+            u = (1.0 / (dur ** 0.8)) * math.exp(-slack / 20.0) * math.exp(-float(a.get("changeover", 0)) / 5.0) * (1.0 + 0.08 * float(a.get("priority", 1)))
+            if u > best_u:
+                best_u = u
                 best_i = i
         return best_i
 '''

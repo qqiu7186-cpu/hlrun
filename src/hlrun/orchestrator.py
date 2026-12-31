@@ -23,6 +23,10 @@ from .evidence import build_evidence, write_evidence
 from .ledger import Ledger
 from .sandbox import SRC_ROOT, CommandOutcome, SandboxConfig, SandboxExecutor
 from .versioning import PolicyRepo
+from .task_spec import (
+    compute_fitness, normalize_task_spec,
+    resolve_python_executable_for_env, template_dir_for_spec,
+)
 
 DEFAULT_DEV_SEEDS = list(range(1, 11))
 DEFAULT_HOLDOUT_SEEDS = list(range(1000, 1010))
@@ -193,38 +197,75 @@ class ExperimentManager:
         cancel_event=None,
         constraints: dict[str, Any] | None = None,
         name: str | None = None,
+        task_spec: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if env_name == "mujoco_ant":
             env_name = "ant"
-        is_custom_env = ":" in env_name
-        if env_name not in ("breakout", "ant", "dispatch") and not is_custom_env:
-            raise ValueError(f"Built-in environments: 'breakout', 'ant', 'dispatch'. For custom: '/abs/env.py:EnvClass' (got {env_name!r}).")
-        if is_custom_env:
+        if task_spec and task_spec.get("env") and env_name == "breakout":
+            env_name = str(task_spec["env"])
+        is_gym_env = env_name.startswith("gym:")
+        is_custom_env = (":" in env_name) and not is_gym_env
+        if env_name not in ("breakout", "ant", "dispatch") and not is_custom_env and not is_gym_env:
+            raise ValueError(
+                f"Unknown environment {env_name!r}. Use 'breakout'/'ant'/'dispatch', 'gym:<EnvId>' (Gymnasium), "
+                f"or '/abs/env.py:EnvClass'."
+            )
+        if is_gym_env and not env_name[4:]:
+            raise ValueError("gym: spec must be like gym:CartPole-v1")
+        spec = normalize_task_spec(task_spec, env_name, constraints if constraints is not None else (task_spec or {}).get("constraints"))
+        eff_constraints = constraints if constraints is not None else (spec.get("constraints") or {})
+        env_opts = dict(spec.get("env_params") or {})
+        if spec.get("success_min_return") is not None:
+            env_opts.setdefault("success_min_return", float(spec["success_min_return"]))
+        spec["env_params"] = env_opts
+
+        repo_root = Path(__file__).resolve().parents[2]
+        sandbox = sandbox_config or SandboxConfig()
+        custom_py = str(sandbox.python_executable or spec.get("python_executable") or "")
+        if is_custom_env and not custom_py:
             from .envs import load_custom_env_class
-            load_custom_env_class(env_name)  # validate importable subclass early
-        env_max_steps = max_steps if max_steps is not None else (3600 if env_name == "breakout" else 400)
+            load_custom_env_class(env_name)  # early validation when main interpreter can import it
+
+        env_max_steps = max_steps if max_steps is not None else (
+            env_opts.get("max_steps") or (3600 if env_name == "breakout" else (500 if is_gym_env else 400))
+        )
         pinned_max_steps = int(env_max_steps)
-        if min_mean_delta is None:
-            min_mean_delta = 500.0 if env_name == "dispatch" else (5.0 if env_name == "ant" else 2.0)
-        if max_worst_regression is None:
+        raw_ts = task_spec or {}
+        has_spec_min_delta = "min_mean_delta" in raw_ts
+        if min_mean_delta is None and has_spec_min_delta:
+            min_mean_delta = raw_ts["min_mean_delta"]
+        elif min_mean_delta is None and (task_spec is None or spec.get("min_improvement_pct") is None):
+            min_mean_delta = 500.0 if env_name == "dispatch" else (5.0 if env_name == "ant" else (2.0 if not is_gym_env else None))
+        if "max_worst_regression" in raw_ts and max_worst_regression is None:
+            max_worst_regression = raw_ts["max_worst_regression"]
+        elif max_worst_regression is None and task_spec is None:
             max_worst_regression = -2000.0 if env_name == "dispatch" else 0.0
-        if max_holdout_regression is None:
+        if "max_holdout_regression" in raw_ts and max_holdout_regression is None:
+            max_holdout_regression = raw_ts["max_holdout_regression"]
+        elif max_holdout_regression is None and task_spec is None:
             max_holdout_regression = 8000.0 if env_name == "dispatch" else (80.0 if env_name == "ant" else 25.0)
 
-        sandbox = sandbox_config or SandboxConfig()
-        if env_name == "ant" and sandbox.backend == "local" and not sandbox.python_executable:
-            candidates = []
-            if os.environ.get("HLRUN_MUJOCO_PYTHON"):
-                candidates.append(Path(os.environ["HLRUN_MUJOCO_PYTHON"]))
-            candidates.append(Path.cwd() / ".venv-3d" / "bin" / "python")
-            candidates.append(SRC_ROOT.resolve().parent / ".venv-3d" / "bin" / "python")
-            found = next((Path(os.path.abspath(str(c))) for c in candidates if c and c.exists()), None)
-            if found is None:
+        if env_name == "ant" and sandbox.backend == "local":
+            found_py = resolve_python_executable_for_env(env_name, repo_root, custom_py)
+            if not found_py:
                 raise ValueError(
                     "MuJoCo Ant requires a Python interpreter with mujoco+numpy installed. Run: "
                     "uv venv --python 3.12 .venv-3d && uv pip install --python .venv-3d/bin/python mujoco numpy"
                 )
-            sandbox.python_executable = str(found)
+            sandbox.python_executable = found_py
+        elif is_gym_env and sandbox.backend == "local":
+            found_py = resolve_python_executable_for_env(env_name, repo_root, custom_py)
+            if found_py:
+                sandbox.python_executable = found_py
+            import sys as _sys
+            py_bin = sandbox.python_executable or _sys.executable
+            probe_imp = subprocess.run([py_bin, "-c", "import gymnasium"], capture_output=True, timeout=20)
+            if probe_imp.returncode != 0:
+                raise ValueError(
+                    f"Gymnasium interpreter {py_bin} cannot import gymnasium. Install with: "
+                    "uv venv --python 3.12 .venv-gym && uv pip install --python .venv-gym/bin/python gymnasium "
+                    "(or set sandbox python_executable / task_spec.python_executable)"
+                )
 
         seeds = seeds or list(DEFAULT_DEV_SEEDS)
         holdout_seeds = holdout_seeds if holdout_seeds is not None else list(DEFAULT_HOLDOUT_SEEDS)
@@ -242,22 +283,16 @@ class ExperimentManager:
 
         if policy_dir:
             template = Path(policy_dir)
-        elif env_name == "breakout":
-            template = self.default_template("breakout")
-        elif env_name == "ant":
-            template = self.default_template("ant")
-        elif env_name == "dispatch":
-            template = SRC_ROOT / "hlrun" / "templates" / "dispatch_policy"
         else:
-            # Custom env: default to dispatch-style action-index controller template unless policy_dir provided.
-            template = SRC_ROOT / "hlrun" / "templates" / "dispatch_policy"
+            template = template_dir_for_spec(spec)
         repo = PolicyRepo.init_from_template(exp_dir / "policy", template)
         repo.tag("v1")
 
         manifest = {
             "experiment_id": exp_id,
             "environment": env_name,
-            "constraints": constraints or {},
+            "constraints": eff_constraints or {},
+            "task_spec": spec,
             "created_at": datetime.now().isoformat(timespec="seconds"),
             "seeds": list(seeds),
             "holdout_seeds": list(holdout_seeds),
@@ -267,6 +302,10 @@ class ExperimentManager:
             "sandbox": sandbox.to_dict(),
             "thresholds": {
                 "min_mean_delta": min_mean_delta,
+                "fitness_metric": spec["fitness_metric"],
+                "direction": spec["direction"],
+                "min_improvement_pct": spec.get("min_improvement_pct"),
+                "complexity_penalty": spec.get("complexity_penalty", 0.0),
                 "std_penalty": std_penalty,
                 "max_worst_regression": max_worst_regression,
                 "max_holdout_regression": max_holdout_regression,
@@ -282,6 +321,7 @@ class ExperimentManager:
             "policy_repo": "policy",
         }
         self._write_manifest(exp_dir, manifest)
+        thresholds = manifest["thresholds"]
         ledger = Ledger(exp_dir)
         for key in ("environment", "seeds", "holdout_seeds", "audit_seeds", "max_steps", "platform_fingerprint", "thresholds"):
             ledger.set_meta(key, manifest[key])
@@ -304,6 +344,9 @@ class ExperimentManager:
             max_workers=max_workers,
             progress_callback=progress_callback,
             cancel_event=cancel_event,
+            constraints=eff_constraints or None,
+            env_options=env_opts or None,
+            fitness_spec=thresholds,
         )
         complexity = analyze_policy(snapshot)
         baseline_row = self._row_from_eval(
@@ -315,6 +358,7 @@ class ExperimentManager:
             change_type="baseline",
             complexity=complexity,
             diff_identifier=complexity["source_hash"],
+            thresholds=thresholds,
         )
         ledger.record_run(baseline_row, decision={"accepted": True, "version_tag": "v1", "commit": baseline_exp["commit"], "reason": "initial baseline"})
         ledger.set_meta("best_run_id", baseline_run_id)
@@ -327,7 +371,8 @@ class ExperimentManager:
             "experiment_id": exp_id,
             "experiment_dir": str(exp_dir),
             "baseline_run_id": baseline_run_id,
-            "baseline": {k: baseline_exp[k] for k in ("score_mean", "score_std", "score_worst", "success_rate", "timeout_rate", "failure_reasons", "tests_passed")},
+            "baseline": {k: baseline_exp.get(k) for k in ("score_mean", "score_std", "score_worst", "success_rate", "timeout_rate", "failure_reasons", "tests_passed", "kpis", "fitness")},
+            "task_spec": spec,
             "seeds": seeds,
             "holdout_seeds_configured": len(holdout_seeds),
             "sandbox_backend": sandbox.backend,
@@ -359,6 +404,9 @@ class ExperimentManager:
             split=split,
             sandbox_config=sandbox,
             max_workers=manifest.get("max_workers", 4),
+            constraints=manifest.get("constraints") or None,
+            env_options=(manifest.get("task_spec") or {}).get("env_params") or None,
+            fitness_spec=manifest.get("thresholds"),
         )
         result["_experiment_path"] = str(holdout_dir / "experiment.json")
         ledger.record_holdout(run_id, split, result)
@@ -380,8 +428,13 @@ class ExperimentManager:
         rejection_reason: str | None = None,
         status: str = "evaluated",
         cost_usd: float = 0.0,
+        thresholds: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        fitness_val = result.get("fitness")
+        if fitness_val is None and thresholds is not None and result.get("score_mean") is not None:
+            fitness_val = compute_fitness(result, thresholds)
         return {
+            "fitness": fitness_val,
             "run_id": run_id,
             "parent_run_id": parent_run_id,
             "policy_version": policy_version,
@@ -477,7 +530,7 @@ class ExperimentManager:
         vtags = sorted((t for t in tags if re.fullmatch(r"v\d+", t)), key=lambda t: int(t[1:]))
         return vtags[-1] if vtags else commit[:8]
 
-    def _select_parent(self, ledger: Ledger, meta_default_best: str, strategy: str, seed: int) -> dict[str, Any]:
+    def _select_parent(self, ledger: Ledger, meta_default_best: str, strategy: str, seed: int, thresholds: dict[str, Any] | None = None) -> dict[str, Any]:
         if strategy == "best":
             row = ledger.get_run(ledger.get_meta("best_run_id", meta_default_best))
             if row:
@@ -485,19 +538,25 @@ class ExperimentManager:
         accepted = [r for r in ledger.list_runs(1000) if r["accepted"] and r["split"] == "dev" and r.get("score_mean") is not None]
         if not accepted:
             raise RuntimeError("No accepted parent versions available to branch from")
+        rng = random.Random(seed)
         if strategy == "random":
-            return random.Random(seed).choice(accepted)
+            return rng.choice(accepted)
+        if strategy == "tournament":
+            sample = rng.sample(accepted, min(4, len(accepted)))
+            return max(sample, key=lambda r: self._objective_from_row(r, thresholds or {}))
         if strategy == "score_child_prop":
             from contextlib import closing
             with closing(ledger._connect()) as conn:
                 children = dict(conn.execute("SELECT parent_run_id, COUNT(*) FROM lineage GROUP BY parent_run_id").fetchall())
-            best_score = max(float(r["score_mean"]) for r in accepted)
+            objs = {r["run_id"]: self._objective_from_row(r, thresholds or {}) for r in accepted}
+            best_score = max(objs.values())
             weights = []
             for r in accepted:
-                diff = (float(r["score_mean"]) - best_score) / max(20.0, best_score * 0.2)
+                scale = max(20.0, abs(best_score) * 0.2)
+                diff = (objs[r["run_id"]] - best_score) / scale
                 w = math.exp(max(-20.0, min(0.0, 3.0 * diff))) / (1.0 + int(children.get(r["run_id"], 0)))
                 weights.append(max(1e-6, w))
-            return random.Random(seed).choices(accepted, weights=weights, k=1)[0]
+            return rng.choices(accepted, weights=weights, k=1)[0]
         row = ledger.get_run(meta_default_best)
         if not row:
             raise RuntimeError("Best run missing from ledger")
@@ -567,7 +626,7 @@ class ExperimentManager:
                 stop_reason = "api_cost_budget_exhausted"
                 break
 
-            parent = self._select_parent(ledger, ledger.get_meta("best_run_id", ""), parent_strategy, seed=iteration + spent_steps)
+            parent = self._select_parent(ledger, ledger.get_meta("best_run_id", ""), parent_strategy, seed=iteration + spent_steps, thresholds=thresholds)
             parent_commit = repo.resolve_commit(parent["git_commit"])
             parent_exp = json.loads(Path(parent["experiment_json"]).read_text(encoding="utf-8"))
             emit({
@@ -763,6 +822,8 @@ class ExperimentManager:
                         max_workers=inner_workers, baseline=baseline_exp, previous_run_id=parent["run_id"],
                         progress_callback=lambda ev: emit({**ev, "branch_index": st["branch_index"], "candidate_run_id": st["run_id"]}),
                         cancel_event=cancel_event, constraints=manifest.get("constraints") or None,
+                        env_options=(manifest.get("task_spec") or {}).get("env_params") or None,
+                        fitness_spec=thresholds,
                     )
                     if not st["eval"].get("cancelled"):
                         self._score_dev_gate(st, parent, thresholds)
@@ -771,7 +832,7 @@ class ExperimentManager:
                     list(pool.map(eval_one, test_passed_states))
                 if cancelled():
                     for st in branches_state:
-                        self._record_branch(ledger, st, parent["run_id"], accepted=False, version_tag=None, commit=None, rejection_reason=None, cancelled=True)
+                        self._record_branch(ledger, st, parent["run_id"], accepted=False, version_tag=None, commit=None, rejection_reason=None, cancelled=True, thresholds=thresholds)
                     history.append({
                         "iteration": iteration, "parent_run_id": parent["run_id"],
                         "parent_version": parent["policy_version"], "reason": "cancelled", "branches": [],
@@ -810,9 +871,24 @@ class ExperimentManager:
                             ledger, exp_dir, manifest, best_dev["run_id"], "candidate", best_dev["run_dir"] / "policy_snapshot", sandbox_config
                         )
                     holdout_ok, holdout_reason = True, "holdout gate passed (or disabled)"
-                    if cand_holdout is not None and parent_holdout is not None:
-                        drop = float(cand_holdout["score_mean"]) - float(parent_holdout["score_mean"])
-                        limit = -abs(float(thresholds.get("max_holdout_regression", 25.0)))
+                    if cand_holdout is not None and parent_holdout is not None and thresholds.get("max_holdout_regression") is not None:
+                        parent_h_data = {}
+                        p_hp = parent_holdout.get("experiment_json") or ""
+                        if p_hp and Path(p_hp).exists():
+                            try:
+                                parent_h_data = json.loads(Path(p_hp).read_text(encoding="utf-8"))
+                            except Exception:
+                                parent_h_data = {}
+                        cand_fit_h = cand_holdout.get("fitness")
+                        if cand_fit_h is None:
+                            cand_fit_h = compute_fitness(cand_holdout, thresholds)
+                        if cand_fit_h is None:
+                            cand_fit_h = float(cand_holdout["score_mean"])
+                        parent_fit_h = parent_h_data.get("fitness") or compute_fitness(parent_h_data, thresholds)
+                        if parent_fit_h is None:
+                            parent_fit_h = float(parent_holdout["score_mean"])
+                        drop = float(cand_fit_h) - float(parent_fit_h)
+                        limit = -abs(float(thresholds.get("max_holdout_regression")))
                         holdout_ok = drop >= limit
                         # Hard constraints ALSO apply on sealed holdout domain shift (never disclosed in numbers, only pass/fail)
                         h_viol = cand_holdout.get("constraint_violations") or []
@@ -841,7 +917,7 @@ class ExperimentManager:
                     else:
                         reason = "rejected_gate: " + ("; ".join(st["gate_reasons"]) if st["gate_reasons"] else "outcompeted_by_better_branch")
                     st["final_rejection"] = reason
-                    self._record_branch(ledger, st, parent["run_id"], accepted=False, version_tag=None, commit=None, rejection_reason=reason)
+                    self._record_branch(ledger, st, parent["run_id"], accepted=False, version_tag=None, commit=None, rejection_reason=reason, thresholds=thresholds)
 
                 new_commit = None
                 new_tag = None
@@ -857,7 +933,7 @@ class ExperimentManager:
                     new_commit = repo.head()
                     new_tag = repo.next_version_tag()
                     repo.tag(new_tag, new_commit)
-                    self._record_branch(ledger, winner, parent["run_id"], accepted=True, version_tag=new_tag, commit=new_commit, rejection_reason=None)
+                    self._record_branch(ledger, winner, parent["run_id"], accepted=True, version_tag=new_tag, commit=new_commit, rejection_reason=None, thresholds=thresholds)
                     exp_json_file = Path(winner["run_dir"]) / "experiment.json"
                     exp_json_data = json.loads(exp_json_file.read_text(encoding="utf-8"))
                     exp_json_data["commit"] = new_commit
@@ -951,7 +1027,9 @@ class ExperimentManager:
         if not row or row.get("score_mean") is None:
             return -1e18
         std_pen = float(thresholds.get("std_penalty", 0.0))
-        return float(row["score_mean"]) - std_pen * float(row.get("score_std") or 0.0)
+        c_pen = float(thresholds.get("complexity_penalty", 0.0) or 0.0)
+        base_fit = float(row["fitness"]) if row.get("fitness") is not None else float(row["score_mean"])
+        return base_fit - std_pen * float(row.get("score_std") or 0.0) - c_pen * float(row.get("complexity_score") or 0.0)
 
     def _score_dev_gate(self, st: dict[str, Any], parent: dict[str, Any], thresholds: dict[str, Any]) -> None:
         ev = st["eval"]
@@ -964,24 +1042,32 @@ class ExperimentManager:
         for cv in (ev.get("constraint_violations") or []):
             reasons.append(f"hard constraint violated: {cv}")
 
-        worst_tol = abs(float(thresholds.get("max_worst_regression", 0.0)))
-        if float(ev["score_worst"]) < parent_worst - worst_tol:
-            reasons.append(f"score_worst regressed ({ev['score_worst']} < {parent_worst} - {worst_tol})")
+        if thresholds.get("max_worst_regression") is not None:
+            worst_tol = abs(float(thresholds.get("max_worst_regression", 0.0)))
+            if float(ev["score_worst"]) < parent_worst - worst_tol:
+                reasons.append(f"score_worst regressed ({ev['score_worst']} < {parent_worst} - {worst_tol})")
+
+        fit_c = float(ev["fitness"]) if ev.get("fitness") is not None else mean
+        fit_p = float(parent["fitness"]) if parent.get("fitness") is not None else parent_mean
+        c_pen = float(thresholds.get("complexity_penalty", 0.0) or 0.0)
+        st["objective"] = fit_c - float(thresholds.get("std_penalty", 0.0)) * std - c_pen * float((st.get("complexity") or {}).get("complexity_score") or 0.0)
 
         if change_type == "refactor":
             tol = float(thresholds.get("refactor_tolerance", 1.0))
             c_now = float(st["complexity"]["complexity_score"])
             c_parent = float(parent.get("complexity_score") or c_now)
-            if mean < parent_mean - tol:
-                reasons.append(f"refactor dropped score_mean ({mean} < {parent_mean} - {tol})")
+            if fit_c < fit_p - tol:
+                reasons.append(f"refactor dropped fitness ({fit_c:.4f} < {fit_p:.4f} - {tol})")
             if c_now >= c_parent - 1e-6:
                 reasons.append(f"refactor did not reduce complexity_score ({c_now} >= {c_parent})")
-            st["objective"] = mean - float(thresholds.get("std_penalty", 0.0)) * std
         else:
-            min_delta = float(thresholds.get("min_mean_delta", 2.0))
-            if mean < parent_mean + min_delta:
-                reasons.append(f"mean improvement below threshold ({mean} < {parent_mean} + {min_delta})")
-            st["objective"] = mean - float(thresholds.get("std_penalty", 0.0)) * std
+            abs_min = float(thresholds["min_mean_delta"]) if thresholds.get("min_mean_delta") is not None else 0.0
+            pct_min = float(thresholds.get("min_improvement_pct") or 0.0)
+            req_gain = max(abs_min, abs(fit_p) * pct_min)
+            if req_gain <= 0:
+                req_gain = 1e-9
+            if fit_c < fit_p + req_gain - 1e-12:
+                reasons.append(f"mean improvement below threshold (fitness {fit_c:.4f} < {fit_p:.4f} + {req_gain:.4f})")
 
         if not st["tests_passed"]:
             reasons.append("tests failed")
@@ -1086,6 +1172,7 @@ class ExperimentManager:
         self, ledger: Ledger, st: dict[str, Any], parent_run_id: str,
         accepted: bool, version_tag: str | None, commit: str | None, rejection_reason: str | None,
         cancelled: bool = False,
+        thresholds: dict[str, Any] | None = None,
     ) -> None:
         run_dir = st["run_dir"]
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -1116,6 +1203,7 @@ class ExperimentManager:
             rejection_reason=rejection_reason,
             status="accepted" if accepted else "rejected",
             cost_usd=st.get("cost_usd", 0.0),
+            thresholds=thresholds,
         )
         if cancelled:
             row["status"] = "cancelled"

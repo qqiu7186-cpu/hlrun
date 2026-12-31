@@ -92,7 +92,8 @@ class Ledger:
                     holdout_json TEXT,
                     cost_usd REAL NOT NULL DEFAULT 0,
                     kpis_json TEXT,
-                    constraint_violations_json TEXT
+                    constraint_violations_json TEXT,
+                    fitness REAL
                 );
                 CREATE TABLE IF NOT EXISTS holdout_runs (
                     run_id TEXT PRIMARY KEY,
@@ -126,6 +127,8 @@ class Ledger:
                 conn.execute("ALTER TABLE runs ADD COLUMN kpis_json TEXT")
             if "constraint_violations_json" not in cols:
                 conn.execute("ALTER TABLE runs ADD COLUMN constraint_violations_json TEXT")
+            if "fitness" not in cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN fitness REAL")
 
     def next_run_id(self) -> str:
         with self._db() as conn:
@@ -196,6 +199,7 @@ class Ledger:
             "cost_usd": float(run.get("cost_usd", 0.0) or 0.0),
             "kpis_json": json.dumps(run.get("kpis", {}), ensure_ascii=False) if run.get("kpis") else None,
             "constraint_violations_json": json.dumps(run.get("constraint_violations", []), ensure_ascii=False) if run.get("constraint_violations") else None,
+            "fitness": run.get("fitness"),
         }
         with self._db() as conn:
             columns = ", ".join(run_row.keys())
@@ -228,6 +232,7 @@ class Ledger:
                 "timeout_rate": run.get("timeout_rate"),
                 "failure_reasons": run.get("failure_reasons", {}),
                 "kpis": run.get("kpis", {}),
+                "fitness": run.get("fitness"),
                 "environment_steps": run_row["environment_steps"],
             },
             "wall_clock_seconds": run_row["wall_clock_seconds"],

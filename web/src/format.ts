@@ -31,6 +31,12 @@ export const REASON_LABELS: Record<string, string> = {
   fallen: '摔倒倾覆',
   insufficient_progress: '推进不足',
   target_reached: '达标通关',
+  early_termination: '提前终止',
+  time_limit: '到达时间上限',
+  time_limit_success: '存活满时限',
+  target_return_reached: '回报达标',
+  return_below_target: '回报未达标',
+  deadline_misses: '交付逾期',
 };
 
 export function reasonLabel(r?: string | null): string {
@@ -39,8 +45,8 @@ export function reasonLabel(r?: string | null): string {
 }
 
 export function reasonClass(r?: string | null): string {
-  if (r === 'cleared' || r === 'target_reached') return 'tag-green';
-  if (r === 'missed_ball' || r === 'fallen') return 'tag-red';
+  if (r === 'cleared' || r === 'target_reached' || r === 'time_limit' || r === 'time_limit_success' || r === 'target_return_reached') return 'tag-green';
+  if (r === 'missed_ball' || r === 'fallen' || r === 'early_termination' || r === 'return_below_target') return 'tag-red';
   if (r === 'timeout' || r === 'insufficient_progress') return 'tag-amber';
   return 'tag-slate';
 }
@@ -67,7 +73,13 @@ export const KPI_LABELS: Record<string, string> = {
   fill_rate: '需求履约率',
   stockout_units: '缺货件数',
   holding_cost: '库存持有成本',
+  episode_return: '单局回报',
+  mean_reward: '平均每步奖励',
 };
+
+export function kpiLabel(key: string, custom?: Record<string, string>): string {
+  return (custom && custom[key]) || KPI_LABELS[key] || key;
+}
 
 export function fmtKpi(key: string, v: number): string {
   if (key.includes('rate')) return `${(v * 100).toFixed(1)}%`;

@@ -58,7 +58,9 @@ def main() -> None:
     parser.add_argument("--src-root", required=True)
     parser.add_argument("--policy-dir", required=True)
     parser.add_argument("--env", default="breakout")
+    parser.add_argument("--env-options", default="{}")
     args = parser.parse_args()
+    import json
     sys.path.insert(0, args.src_root)
 
     from hlrun.config import load_simple_yaml
@@ -69,7 +71,7 @@ def main() -> None:
     if source_violations:
         raise AssertionError("Policy source audit failed:\n  " + "\n  ".join(source_violations[:12]))
 
-    env = make_env(args.env)
+    env = make_env(args.env, **(json.loads(args.env_options or "{}")))
     policy_dir = Path(args.policy_dir)
     config_file = policy_dir / "config.yaml"
     config = load_simple_yaml(config_file) if config_file.exists() else {}

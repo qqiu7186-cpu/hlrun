@@ -183,7 +183,7 @@ class OpenAICompatAgent(AgentClient):
         )
 
         system_prompt = (
-            "你是一位精通启发式控制与工业排程算法的资深算法工程师（Coding Agent）。\n"
+            "你是一位资深启发式算法与系统控制专家（Coding Agent），面对任何领域（控制、调度、博弈、物流、工业优化等）都能通过证据推理迭代程序策略。\n"
             "你在执行翁家翌提出的 Heuristic Learning（HL）：不训练神经网络，而是通过阅读实验证据、轨迹、测试和约束，直接修改 Heuristic System（HS）的程序代码与记忆来提升泛化能力。\n"
             "请返回严格的 JSON 对象（不要任何多余文本），格式为：\n"
             '{"diagnosis":"...","hypothesis":"...","change_type":"structural|scalar|refactor","signature":"snake_case_id","expected_metric":"...","files":{"相对路径":"完整文件内容"}}。\n'
@@ -191,11 +191,13 @@ class OpenAICompatAgent(AgentClient):
             f"动作契约：{contract}。策略绝不接收环境 seed，reset() 无参数。\n"
             "重要源码约束：tests/ 之外的策略 .py 禁止 import os/subprocess/socket/ctypes/urllib/pathlib/shutil 等系统/IO 模块，禁止调用 open()/eval()/exec()。允许 math, statistics, collections, random 等纯计算库。config.yaml 是扁平 key:value，列表存为逗号分隔字符串。\n"
             "硬约束规则：\n" + rules_text + "\n"
-            "若环境使用 observation['actions'] 候选列表接口，act 返回值必须在返回前钳制到 0 <= idx < len(observation['actions'])（列表长度每步都在变，最小也是1）。务必更新或维护 memory.md，并针对你的改动补充/更新 tests/ 下的回归测试（不能删弱原有测试断言）。"
+            "若 observation 含 action_space：type=discrete 时 act 返回 0..n-1 的整数，type=box 时 act 返回与 low/high 等长的浮点列表（向量在 observation['obs'] 中）。若环境使用 observation['actions'] 候选列表接口，act 返回值必须在返回前钳制到 0 <= idx < len(observation['actions'])（列表长度每步都在变，最小也是1）。务必更新或维护 memory.md，并针对你的改动补充/更新 tests/ 下的回归测试（不能删弱原有测试断言）。"
         )
 
+        domain_ctx = evidence.get("domain_context") or ""
+        domain_block = f"\n## 领域背景与动力学/业务知识（任务作者提供，请结合实验验证）\n{domain_ctx}\n" if domain_ctx else ""
         user_prompt = (
-            f"当前环境：{env_info.get('name', 'unknown')}。当前分支序号：{branch_index}\n\n"
+            f"当前环境：{env_info.get('name', 'unknown')}。当前分支序号：{branch_index}\n" + domain_block + "\n"
             f"## 证据包（指标、失败原因、业务 KPI、硬约束与历史记录）\n```json\n{evidence_for_prompt}\n```\n\n"
             f"## 当前策略仓库完整源码\n{existing_code}\n\n"
             "请基于证据提出一项最有价值的代码改动（若证据里有未尝试过的结构方向，优先改结构而不是只调参数），输出 JSON。"

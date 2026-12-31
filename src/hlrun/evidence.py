@@ -10,6 +10,10 @@ from .complexity import analyze_policy
 from .versioning import ALLOWED_EXACT, FORBIDDEN_PATTERNS, PolicyRepo
 
 FAILURE_EXPLANATIONS = {
+    "early_termination": "Episode ended before the time/horizon limit — control target lost (e.g. angle/position out of bounds). Inspect state trajectory.",
+    "return_below_target": "Episode survived to horizon but cumulative return was below success_min_return.",
+    "time_limit": "Episode reached the configured horizon limit (treat as success unless success_min_return was not met).",
+    "target_return_reached": "Episode cumulative return met or exceeded success_min_return.",
     "missed_ball": "Ball fell below paddle line. Inspect horizontal reaction speed, landing prediction and wall-bounce timing.",
     "timeout": "Episode reached max_steps before clearing bricks. Inspect repetitive vertical corridors or non-brick loops.",
     "policy_error": "Policy raised an exception. Read the traceback summary and fix defensive checks.",
@@ -131,6 +135,18 @@ def build_evidence(
         "failure_reasons": baseline_run.get("failure_reasons"),
     }
 
+    manifest_data: dict = {}
+    mpath = ledger.root / "manifest.json"
+    if mpath.exists():
+        try:
+            manifest_data = json.loads(mpath.read_text(encoding="utf-8"))
+        except Exception:
+            manifest_data = {}
+    ts_cfg = manifest_data.get("task_spec") or {}
+    parent_dev["fitness"] = parent_run.get("fitness")
+    if ts_cfg.get("fitness_metric"):
+        parent_dev["fitness_metric"] = ts_cfg["fitness_metric"]
+        parent_dev["direction"] = ts_cfg.get("direction", "maximize")
     evidence = {
         "schema_version": 1,
         "environment": {
@@ -164,6 +180,8 @@ def build_evidence(
             "patterns": ["tests/test_*.py (regression tests)", "tests/probe_*.py (diagnostic probe scripts)", "new root-level *.py modules", "memory.md (cross-round explicit memory)"],
             "forbidden_patterns": list(FORBIDDEN_PATTERNS),
         },
+        "task_objective": task_objective_block(manifest_data),
+        "domain_context": (manifest_data.get("task_spec") or {}).get("domain_prompt", ""),
         "business_hard_constraints": evidence_constraints(baseline_run, ledger),
         "rules": [
             "Edit files directly in the repository working directory, then return the required JSON proposal.",
@@ -258,3 +276,19 @@ def evidence_constraints(baseline_run: dict, ledger) -> list[str]:
         except Exception:
             pass
     return out
+
+
+def task_objective_block(manifest: dict) -> dict:
+    ts = manifest.get("task_spec") or {}
+    th = manifest.get("thresholds") or {}
+    return {
+        "fitness_metric": ts.get("fitness_metric", "score_mean"),
+        "direction": ts.get("direction", "maximize"),
+        "success_min_return": ts.get("success_min_return"),
+        "min_improvement_pct": th.get("min_improvement_pct"),
+        "min_mean_delta": th.get("min_mean_delta"),
+        "note": (
+            "fitness 已按优化方向归一化为越大越好（若 direction='minimize'，fitness = -指标值），"
+            "晋升要求 fitness 提升达到阈值并满足硬约束，同时通过隐藏留出集。"
+        ),
+    }

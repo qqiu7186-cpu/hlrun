@@ -58,6 +58,88 @@ function drawFrame(canvas: HTMLCanvasElement | null, traj: Trajectory, idx: numb
   ctx.restore();
 }
 
+
+const SERIES_COLORS = ['#0066cc', '#d9480f', '#2b8a3e', '#ae3ec9', '#e8590c', '#1098ad', '#5c940d'];
+
+function numericSeriesKeys(traj: Trajectory): string[] {
+  if (!traj.frames.length) return [];
+  const first = traj.frames[0];
+  return Object.keys(first).filter((k) => k !== 'step' && typeof first[k] === 'number').slice(0, 6);
+}
+
+function fmtAxis(v: number): string {
+  const a = Math.abs(v);
+  if (a >= 1000) return v.toFixed(0);
+  if (a >= 10) return v.toFixed(1);
+  return v.toFixed(3);
+}
+
+function drawSubplot(
+  ctx: CanvasRenderingContext2D, traj: Trajectory, key: string, color: string,
+  idx: number, top: number, height: number, title: string,
+) {
+  const W = 640, padL = 64, padR = 18, padB = 20, padT = 20;
+  const pw = W - padL - padR, ph = height - padT - padB;
+  const n = traj.frames.length;
+  let lo = Infinity, hi = -Infinity;
+  for (const f of traj.frames) {
+    const v = Number(f[key] ?? 0);
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  if (!Number.isFinite(lo)) { lo = 0; hi = 1; }
+  if (lo === hi) { lo -= 1; hi += 1; }
+  ctx.strokeStyle = '#e4e7eb';
+  ctx.lineWidth = 1;
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.fillStyle = '#5f6874';
+  for (let g = 0; g <= 2; g++) {
+    const val = hi - ((hi - lo) * g) / 2;
+    const y = top + padT + (ph * g) / 2;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+    ctx.fillText(fmtAxis(val), 6, y + 4);
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const v = Number(traj.frames[i][key] ?? 0);
+    const x = padL + (n > 1 ? (i / (n - 1)) * pw : 0);
+    const y = top + padT + ph - ((v - lo) / (hi - lo)) * ph;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  const safeI = Math.min(Math.max(0, idx), n - 1);
+  const cx = padL + (n > 1 ? (safeI / (n - 1)) * pw : 0);
+  ctx.strokeStyle = '#868e96';
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath(); ctx.moveTo(cx, top + padT); ctx.lineTo(cx, top + padT + ph); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#212529';
+  ctx.font = '12px sans-serif';
+  ctx.fillText(title, padL + 6, top + 14);
+  ctx.fillText(`step ${traj.frames[safeI]?.step ?? safeI}`, W - padR - 70, top + 14);
+}
+
+function drawFrameMetrics(canvas: HTMLCanvasElement | null, traj: Trajectory, idx: number, subKey: string) {
+  if (!canvas || traj.frames.length === 0) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const W = 640, H = 360, dpr = 2;
+  if (canvas.width !== W * dpr || canvas.height !== H * dpr) {
+    canvas.width = W * dpr; canvas.height = H * dpr;
+  }
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.fillStyle = '#f8f9fa';
+  ctx.fillRect(0, 0, W, H);
+  const topKey = traj.frames[0] && 'episode_return' in traj.frames[0] ? 'episode_return' : 'score';
+  drawSubplot(ctx, traj, topKey, '#0066cc', idx, 4, 175, `累计指标：${topKey}`);
+  drawSubplot(ctx, traj, subKey, '#d9480f', idx, 182, 170, `状态维度：${subKey}（步间曲线）`);
+  ctx.restore();
+}
+
 function drawFrame3D(canvas: HTMLCanvasElement | null, traj: Trajectory, idx: number, yaw: number, pitch: number, zoom: number) {
   if (!canvas || traj.frames.length === 0) return;
   const ctx = canvas.getContext('2d');
@@ -182,11 +264,19 @@ function TrajectoryBoard({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragRef = useRef<{ x: number; y: number } | null>(null);
 
+  const isMetrics = traj?.view_kind === 'metrics';
+  const [subKey, setSubKey] = useState('s0');
+  const availSubKeys = useMemo(() => {
+    if (!traj || !traj.frames.length) return ['s0'];
+    return numericSeriesKeys(traj).filter((k) => k !== 'score' && k !== 'episode_return');
+  }, [traj]);
+  const effSubKey = availSubKeys.includes(subKey) ? subKey : (availSubKeys[0] || 's0');
   useEffect(() => {
     if (!traj) return;
     if (traj.view_kind === '3d') drawFrame3D(canvasRef.current, traj, frameIdx, yaw, pitch, zoom);
+    else if (traj.view_kind === 'metrics') drawFrameMetrics(canvasRef.current, traj, frameIdx, effSubKey);
     else drawFrame(canvasRef.current, traj, frameIdx);
-  }, [traj, frameIdx, yaw, pitch, zoom]);
+  }, [traj, frameIdx, yaw, pitch, zoom, effSubKey]);
 
   const ep = run?.episodes?.find((e) => e.seed === seed);
   const maxIdx = traj ? Math.max(0, traj.frames.length - 1) : 0;
@@ -212,10 +302,21 @@ function TrajectoryBoard({
             <canvas
               ref={canvasRef}
               className="breakout-canvas"
-              style={traj.view_kind === '3d' ? { cursor: 'grab', maxWidth: 660, aspectRatio: '4 / 3' } : undefined}
-              onMouseDown={(e) => { dragRef.current = { x: e.clientX, y: e.clientY }; }}
+              style={traj.view_kind === '3d' ? { cursor: 'grab', maxWidth: 660, aspectRatio: '4 / 3' } : isMetrics ? { cursor: onSeek ? 'crosshair' : 'default', maxWidth: 660, aspectRatio: '16 / 9' } : undefined}
+              onMouseDown={(e) => {
+                if (isMetrics) {
+                  if (onSeek && traj.frames.length > 1) {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const innerFrac = ((e.clientX - rect.left) / rect.width) * 640;
+                    const frac = Math.min(1, Math.max(0, (innerFrac - 64) / (640 - 64 - 18)));
+                    onSeek(Math.round(frac * (traj.frames.length - 1)));
+                  }
+                  return;
+                }
+                dragRef.current = { x: e.clientX, y: e.clientY };
+              }}
               onMouseMove={(e) => {
-                if (dragRef.current) {
+                if (!isMetrics && dragRef.current) {
                   onDragView((e.clientX - dragRef.current.x) * 0.01, (e.clientY - dragRef.current.y) * 0.008);
                   dragRef.current = { x: e.clientX, y: e.clientY };
                 }
@@ -224,6 +325,27 @@ function TrajectoryBoard({
               onMouseLeave={() => { dragRef.current = null; }}
             />
           </div>
+          {isMetrics && (
+            <div style={{ padding: '4px 12px 0' }}>
+              <div className="flex-center wrap gap-sm text-xs mb-xs">
+                <span className="muted">切换下方子图状态维度：</span>
+                {availSubKeys.map((k) => (
+                  <button key={k} className={`btn btn-xs ${effSubKey === k ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setSubKey(k)}>{k}</button>
+                ))}
+              </div>
+              <div className="flex-center wrap gap-sm text-xs">
+                {numericSeriesKeys(traj).map((k) => {
+                  const safeI = Math.min(Math.max(0, frameIdx), traj.frames.length - 1);
+                  const val = Number(traj.frames[safeI]?.[k] ?? 0);
+                  return (
+                    <span key={k} className="text-xs">
+                      <span className="muted">{k}</span> <b className="mono text-ink">{val.toFixed(Math.abs(val) >= 100 ? 1 : 3)}</b>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           {onSeek && (
             <div className="scrub-row">
               <input type="range" min={0} max={maxIdx} value={Math.min(frameIdx, maxIdx)} onChange={(e) => onSeek(parseInt(e.target.value, 10))} />
@@ -442,11 +564,15 @@ export function ReplayPanel({ expId, runs, initialRef, expRoot }: { expId: strin
             </select>
           </div>
           <label className="checkbox-inline text-xs muted"><input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} /> 循环</label>
-          <button className="btn btn-ghost btn-sm" onClick={() => { setYaw(0.55); setPitch(0.32); setZoom(1.0); }}>3D 视角复位</button>
-          <div className="field-inline">
-            <label>缩放</label>
-            <input type="range" min={0.5} max={2.0} step={0.1} value={zoom} onChange={(e) => setZoom(parseFloat(e.target.value))} style={{ width: 70 }} />
-          </div>
+          {trajA?.view_kind === '3d' && (
+            <>
+              <button className="btn btn-ghost btn-sm" onClick={() => { setYaw(0.55); setPitch(0.32); setZoom(1.0); }}>3D 视角复位</button>
+              <div className="field-inline">
+                <label>缩放</label>
+                <input type="range" min={0.5} max={2.0} step={0.1} value={zoom} onChange={(e) => setZoom(parseFloat(e.target.value))} style={{ width: 70 }} />
+              </div>
+            </>
+          )}
           <span className="muted text-xs mono ml-auto">同步帧 {frameIdx + 1}/{maxLen}</span>
           {runA && seed !== undefined && (
             <a className="link-inline text-xs" href={`/api/experiments/${encodeURIComponent(expId)}/runs/${encodeURIComponent(runA.run_id)}/html/${seed}`} target="_blank" rel="noreferrer">

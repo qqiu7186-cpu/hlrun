@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import resource
 import shutil
@@ -191,6 +192,7 @@ class SandboxExecutor:
         env_name: str = "breakout",
         max_steps: int | None = None,
         domain_shift: bool = False,
+        env_options: dict | None = None,
     ) -> CommandOutcome:
         output_dir.mkdir(parents=True, exist_ok=True)
         cfg = self.config
@@ -216,6 +218,8 @@ class SandboxExecutor:
                 cmd += ["--max-steps", str(max_steps)]
             if domain_shift:
                 cmd.append("--domain-shift")
+            if env_options:
+                cmd += ["--env-options", json.dumps(env_options, ensure_ascii=False)]
             return self._execute(
                 cmd,
                 Path.cwd(),
@@ -247,6 +251,8 @@ class SandboxExecutor:
             cmd += ["--max-steps", str(max_steps)]
         if domain_shift:
             cmd.append("--domain-shift")
+        if env_options:
+            cmd += ["--env-options", json.dumps(env_options, ensure_ascii=False)]
         return self._execute(
             cmd,
             private_policy.resolve(),
@@ -315,7 +321,7 @@ class SandboxExecutor:
             min(90.0, self.config.timeout_sec),
         )
 
-    def run_contract_checks(self, policy_snapshot: Path, work_dir: Path, env_name: str = "breakout") -> CommandOutcome:
+    def run_contract_checks(self, policy_snapshot: Path, work_dir: Path, env_name: str = "breakout", env_options: dict | None = None) -> CommandOutcome:
         if self.config.backend == "docker":
             cfg = self.config
             name = f"hlrun-contract-{os.getpid()}-{uuid.uuid4().hex[:10]}"
@@ -326,12 +332,12 @@ class SandboxExecutor:
             ) + [
                 cfg.image, "-I", "-B", "/opt/hl_src/hlrun/contract_checks.py",
                 "--src-root", "/opt/hl_src", "--policy-dir", "/policy", "--env", env_name,
-            ]
+            ] + (["--env-options", json.dumps(env_options, ensure_ascii=False)] if env_options else [])
         else:
             cmd = [
                 (self.config.python_executable or sys.executable), "-I", "-B", str(SRC_ROOT / "hlrun" / "contract_checks.py"),
                 "--src-root", str(SRC_ROOT), "--policy-dir", str(policy_snapshot.resolve()), "--env", env_name,
-            ]
+            ] + (["--env-options", json.dumps(env_options, ensure_ascii=False)] if env_options else [])
         return self._execute(
             cmd,
             Path.cwd(),

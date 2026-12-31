@@ -335,9 +335,9 @@ input:disabled, select:disabled { opacity: .55; background: #f3f4f6; }
 .job-card-active { border-color: #9cc6f2; }
 .job-meta-grid { display: flex; flex-wrap: wrap; gap: 14px; }
 .decision-list { display: flex; flex-direction: column; gap: 6px; }
-.decision-item { background: #f8f9fa; border-radius: 5px; padding: 8px 10px; border-left: 3px solid #d0d5dd; }
-.decision-item.dec-ok { border-left-color: #12b76a; }
-.decision-item.dec-no { border-left-color: #f79009; }
+.decision-item { background: #f8f9fa; border-radius: 5px; padding: 8px 10px; border: 1px solid #d0d5dd; }
+.decision-item.dec-ok { border-color: #b7e2c3; background: #f4faf6; }
+.decision-item.dec-no { border-color: #f1d2b5; background: #fdf8f3; }
 .branch-pills { display: flex; flex-wrap: wrap; gap: 5px; }
 .branch-pill { font-size: 11px; padding: 2px 7px; border-radius: 4px; background: #eceef1; color: var(--text-secondary); }
 .bp-ok { background: var(--green-bg); color: var(--green); }

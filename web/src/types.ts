@@ -12,6 +12,8 @@ export interface MetricsSummary {
   failure_reasons: FailureMap;
   complexity_score?: number | null;
   tests_passed: boolean | null;
+  kpis?: Record<string, number>;
+  fitness?: number | null;
 }
 
 export interface EpisodeEvent {
@@ -74,6 +76,7 @@ export interface RunRow {
   signature: string;
   proposal: Proposal;
   kpis?: Record<string, number>;
+  fitness?: number | null;
   constraint_violations?: string[];
   episodes?: EpisodeBrief[];
 }
@@ -125,9 +128,21 @@ export interface HoldoutSummary {
   failure_reasons: FailureMap;
 }
 
+export interface TaskSpecInfo {
+  task_name?: string;
+  domain_prompt?: string;
+  fitness_metric?: string;
+  direction?: 'maximize' | 'minimize' | string;
+  success_min_return?: number | null;
+  min_improvement_pct?: number | null;
+  kpi_labels?: Record<string, string>;
+  template?: string;
+}
+
 export interface ExperimentSummary {
   experiment_id: string;
   environment: string;
+  task_spec?: TaskSpecInfo;
   created_at: string;
   champion_version: string;
   champion: MetricsSummary | null;
@@ -215,6 +230,7 @@ export interface CompareDetail {
 }
 
 export interface TrajectoryFrame {
+  [key: string]: any;
   step: number;
   score: number;
   ball?: [number, number];

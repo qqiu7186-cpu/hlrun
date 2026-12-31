@@ -9,7 +9,13 @@ const FILE_ORDER = ['policy.py', 'controller.py', 'state_detector.py', 'config.y
 
 export function NewExperimentPage() {
   const [tpl, setTpl] = useState<TemplateData | null>(null);
-  const [env, setEnv] = useState<'breakout' | 'ant' | 'dispatch' | 'custom'>('dispatch');
+  const [env, setEnv] = useState<'breakout' | 'ant' | 'dispatch' | 'custom' | 'gym'>('dispatch');
+  const [gymId, setGymId] = useState('gym:CartPole-v1');
+  const [domainPrompt, setDomainPrompt] = useState('');
+  const [direction, setDirection] = useState<'maximize' | 'minimize'>('maximize');
+  const [fitnessMetric, setFitnessMetric] = useState('score_mean');
+  const [successMinReturn, setSuccessMinReturn] = useState(475);
+  const [minImprovementPct, setMinImprovementPct] = useState(0.5);
   const [customEnvSpec, setCustomEnvSpec] = useState('/Users/qyz/xysxx/examples/custom_env_plugin.py:InventoryReplenishmentEnv');
   const [constraintsText, setConstraintsText] = useState('{"kpi_on_time_rate": ">=0.35", "illegal_actions": "<=0"}');
   const [name, setName] = useState('');
@@ -37,7 +43,7 @@ export function NewExperimentPage() {
   const [parentStrategy, setParentStrategy] = useState('best');
   const [smokeSeeds, setSmokeSeeds] = useState(0);
 
-  const [minMeanDelta, setMinMeanDelta] = useState(2);
+  const [minMeanDelta, setMinMeanDelta] = useState<number | null>(2);
   const [maxWorstRegression, setMaxWorstRegression] = useState(0);
   const [maxHoldoutRegression, setMaxHoldoutRegression] = useState(25);
   const [maxEnvSteps, setMaxEnvSteps] = useState(10_000_000);
@@ -50,16 +56,28 @@ export function NewExperimentPage() {
   const [autoJump, setAutoJump] = useState(true);
 
   useEffect(() => {
-    const apiEnv = (env === 'ant' || env === 'breakout') ? env : 'dispatch';
+    const apiEnv = env === 'gym' ? 'generic' : ((env === 'ant' || env === 'breakout') ? env : 'dispatch');
     apiGet<TemplateData>(`/api/template?env=${apiEnv}`).then((t) => {
       setTpl(t);
       setFiles(t.files);
     }).catch((e) => setError(e.message));
   }, [env]);
 
-  const selectEnv = (next: 'breakout' | 'ant' | 'dispatch' | 'custom') => {
+  const selectEnv = (next: 'breakout' | 'ant' | 'dispatch' | 'custom' | 'gym') => {
     setEnv(next);
-    setPolicyMode(next === 'custom' ? 'template' : 'template');
+    setPolicyMode('template');
+    if (next === 'gym') {
+      setMinMeanDelta(null);
+      setMaxWorstRegression(0);
+      setMaxHoldoutRegression(0);
+      setConstraintsText('{"illegal_actions": "<=0"}');
+      setDomainPrompt("Gymnasium 经典控制环境 CartPole-v1：obs['obs'] 为 [小车位置 x (±2.4m), 小车速度 v, 杆角度 theta (±0.2095 rad), 角速度 omega]；动作 0 向左、1 向右推车。每步存活奖励 +1，总回报即存活步数（上限 500）。early_termination 表示角度或位置超界；time_limit 表示存活满 500 步。目标是让小车位置居中且杆子保持直立。");
+      setFitnessMetric('score_mean');
+      setDirection('maximize');
+      return;
+    }
+    setDirection('maximize');
+    setFitnessMetric('score_mean');
     if (next === 'ant') {
       setMinMeanDelta(5); setMaxHoldoutRegression(80); setMaxWorstRegression(0);
       setConstraintsText('{"illegal_actions": "<=0"}');
@@ -116,7 +134,7 @@ export function NewExperimentPage() {
     try {
       const payload: Record<string, any> = {
         name: name.trim() || undefined,
-        env: env === 'custom' ? customEnvSpec.trim() : env,
+        env: env === 'custom' ? customEnvSpec.trim() : env === 'gym' ? (gymId.trim().startsWith('gym:') ? gymId.trim() : `gym:${gymId.trim()}`) : env,
         seeds,
         holdout_seeds: holdoutSeeds,
         audit_seeds: auditSeeds,
@@ -132,7 +150,7 @@ export function NewExperimentPage() {
         smoke_seeds: smokeSeeds,
         min_mean_delta: minMeanDelta,
         max_worst_regression: maxWorstRegression,
-        max_holdout_regression: maxHoldoutRegression,
+        max_holdout_regression: (env === 'gym' ? null : maxHoldoutRegression),
         max_env_steps: maxEnvSteps,
         max_api_cost_usd: maxApiCost.trim() ? parseFloat(maxApiCost) : null,
       };
@@ -146,6 +164,20 @@ export function NewExperimentPage() {
         const parsedC = JSON.parse(constraintsText);
         if (!parsedC || typeof parsedC !== 'object' || Array.isArray(parsedC)) throw new Error('约束规则必须是 JSON 对象');
         payload.constraints = parsedC;
+      }
+      if (env === 'gym' || env === 'custom') {
+        payload.task_spec = {
+          domain_prompt: domainPrompt,
+          direction,
+          fitness_metric: fitnessMetric || 'score_mean',
+          success_min_return: env === 'gym' ? successMinReturn : undefined,
+          min_improvement_pct: (minImprovementPct || 0) / 100,
+          min_mean_delta: null,
+          max_worst_regression: null,
+          max_holdout_regression: null,
+          template: env === 'gym' ? 'generic_policy' : (policyMode === 'custom' ? undefined : 'dispatch_policy'),
+          kpi_labels: { episode_return: '单局累计回报', mean_reward: '平均每步奖励' },
+        };
       }
       if (policyMode === 'custom') {
         payload.policy_files = files;
@@ -197,6 +229,7 @@ export function NewExperimentPage() {
             <button className={`seg-btn ${env === 'dispatch' ? 'active' : ''}`} onClick={() => selectEnv('dispatch')}>工业排产调度 (dispatch)</button>
             <button className={`seg-btn ${env === 'breakout' ? 'active' : ''}`} onClick={() => selectEnv('breakout')}>2D 打砖块</button>
             <button className={`seg-btn ${env === 'ant' ? 'active' : ''}`} onClick={() => selectEnv('ant')}>3D 四足 (MuJoCo Ant)</button>
+            <button className={`seg-btn ${env === 'gym' ? 'active' : ''}`} onClick={() => selectEnv('gym')}>Gymnasium 环境</button>
             <button className={`seg-btn ${env === 'custom' ? 'active' : ''}`} onClick={() => selectEnv('custom')}>自定义环境插件</button>
           </div>
           <div className="form-row">
@@ -208,6 +241,24 @@ export function NewExperimentPage() {
               <label>自定义环境 Python 文件与类名（格式：绝对路径/模块.py:类名，须继承 hlrun.envs.Environment）</label>
               <input className="mono text-xs" value={customEnvSpec} onChange={(e) => setCustomEnvSpec(e.target.value)} />
               <span className="muted text-xs">下方策略模板使用 `observation['actions']` 候选动作索引接口，默认模板即可直接对接自定义环境。示例插件路径已预填。</span>
+            </div>
+          )}
+          {env === 'gym' && (
+            <>
+              <div className="form-row mb-sm">
+                <label>Gymnasium 环境 ID（支持任何 Discrete / Box 动作空间的 Gymnasium 环境）</label>
+                <input className="mono" value={gymId} onChange={(e) => setGymId(e.target.value)} placeholder="gym:CartPole-v1 或 gym:MountainCar-v0 或 gym:HalfCheetah-v5" />
+              </div>
+              <div className="form-row mb-sm">
+                <label>达标单局回报阈值 success_min_return（单局回报 ≥ 该值记为成功）</label>
+                <input type="number" value={successMinReturn} onChange={(e) => setSuccessMinReturn(Number(e.target.value))} />
+              </div>
+            </>
+          )}
+          {(env === 'gym' || env === 'custom') && (
+            <div className="form-row mb-sm">
+              <label>领域背景与动力学/业务规则提示（domain_prompt，将完整提供给 Coding Agent）</label>
+              <textarea rows={4} value={domainPrompt} onChange={(e) => setDomainPrompt(e.target.value)} placeholder="描述环境状态含义、物理规律、动作含义与业务目标，帮助 LLM 写出符合领域机理的启发式规则" />
             </div>
           )}
           <div className="physics-box text-xs muted mb-md">
@@ -223,6 +274,16 @@ export function NewExperimentPage() {
                 <div className="mt-xs">
                   画面 400×300 · 最大步数钉死 {tpl?.physics.max_steps ?? 3600} · 动作 ∈ {'{-1, 0, 1}'} · 分数 = 击砖得分
                 </div>
+              </>
+            ) : env === 'gym' ? (
+              <>
+                <div><b className="text-slate">通用 Gymnasium 适配：</b><code>{gymId}</code>（离散或连续动作空间自动映射）</div>
+                <div className="mt-xs">local 沙盒自动使用项目 <code>.venv-gym</code> 的 Python 解释器运行物理环境（主平台保持零依赖）；隐藏 holdout 在未见种子上评估泛化。</div>
+              </>
+            ) : env === 'custom' ? (
+              <>
+                <div><b className="text-slate">自定义插件：</b><code>Environment</code> 接口插件（外部文件存放在策略仓库之外，Agent 无法修改环境逻辑）</div>
+                <div className="mt-xs">支持业务 KPI（episode_kpis）进入证据包与硬约束门禁；下方领域背景会原样注入 Agent Prompt。</div>
               </>
             ) : (
               <>
@@ -244,7 +305,9 @@ export function NewExperimentPage() {
           </div>
           {policyMode === 'template' ? (
             <p className="muted text-sm">
-              {env === 'dispatch' || env === 'custom'
+              {env === 'gym'
+                ? '默认使用通用线性状态反馈基线模板（generic_policy，自动适配离散/连续动作空间），交由 Coding Agent 演化控制律。'
+                : env === 'dispatch' || env === 'custom'
                 ? '默认使用通用候选动作索引模板作为初始策略（FIFO/中间档基线），交由下方选择的 Coding Agent 或模型 API 自主设计业务规则。'
                 : env === 'ant'
                   ? '初始策略为四腿同相小幅晃动（基线 v1）。'
@@ -272,7 +335,26 @@ export function NewExperimentPage() {
         </div>
 
         <div className="panel">
-          <h2 className="panel-title">2. 种子划分、门禁阈值与预算</h2>
+          <h2 className="panel-title">2. 目标规范、种子划分与门禁阈值</h2>
+          {(env === 'gym' || env === 'custom') && (
+            <div className="three-col-form mb-md">
+              <div className="form-row">
+                <label>优化方向</label>
+                <select value={direction} onChange={(e) => setDirection(e.target.value as 'maximize' | 'minimize')}>
+                  <option value="maximize">最大化指标（maximize）</option>
+                  <option value="minimize">最小化成本/误差（minimize）</option>
+                </select>
+              </div>
+              <div className="form-row">
+                <label>适应度指标名（score_mean 或 kpi_业务指标）</label>
+                <input className="mono" value={fitnessMetric} onChange={(e) => setFitnessMetric(e.target.value)} placeholder="score_mean 或 kpi_holding_cost" />
+              </div>
+              <div className="form-row">
+                <label>最小相对提升 (%)（父代适应度相对提升阈值）</label>
+                <input type="number" step="0.1" value={minImprovementPct} onChange={(e) => setMinImprovementPct(Number(e.target.value))} />
+              </div>
+            </div>
+          )}
           <div className="three-col-form">
             <div className="form-row">
               <label title="开发集种子（Agent 可见）">Dev 开发种子</label>
@@ -290,20 +372,24 @@ export function NewExperimentPage() {
           <label className="checkbox-inline text-xs muted mb-md">
             <input type="checkbox" checked={disableHoldout} onChange={(e) => setDisableHoldout(e.target.checked)} /> 暂不启用隐藏留出晋升门禁（不推荐正式实验使用）
           </label>
-          <div className="three-col-form mt-sm">
-            <div className="form-row">
-              <label>Dev 最小均分提升门槛</label>
-              <input type="number" step="0.5" value={minMeanDelta} onChange={(e) => setMinMeanDelta(parseFloat(e.target.value))} />
+          {env !== 'gym' ? (
+            <div className="three-col-form mt-sm">
+              <div className="form-row">
+                <label>Dev 最小均分提升门槛</label>
+                <input type="number" step="0.5" value={minMeanDelta ?? 0} onChange={(e) => setMinMeanDelta(parseFloat(e.target.value))} />
+              </div>
+              <div className="form-row">
+                <label>最差分允许回退上限</label>
+                <input type="number" step="1" value={maxWorstRegression} onChange={(e) => setMaxWorstRegression(parseFloat(e.target.value))} />
+              </div>
+              <div className="form-row">
+                <label>Holdout 最大允许跌幅</label>
+                <input type="number" step="1" value={maxHoldoutRegression} onChange={(e) => setMaxHoldoutRegression(parseFloat(e.target.value))} disabled={disableHoldout} />
+              </div>
             </div>
-            <div className="form-row">
-              <label>最差分允许回退上限</label>
-              <input type="number" step="1" value={maxWorstRegression} onChange={(e) => setMaxWorstRegression(parseFloat(e.target.value))} />
-            </div>
-            <div className="form-row">
-              <label>Holdout 最大允许跌幅</label>
-              <input type="number" step="1" value={maxHoldoutRegression} onChange={(e) => setMaxHoldoutRegression(parseFloat(e.target.value))} disabled={disableHoldout} />
-            </div>
-          </div>
+          ) : (
+            <p className="text-xs muted mt-sm">晋升门禁由上方「最小相对提升 (%)」+ 硬约束一票否决 + 隐藏留出集泛化共同决定，不强制单局最差种子分门槛。</p>
+          )}
           <div className="form-row mt-sm mb-sm">
             <label>硬性业务约束 JSON（违反任一条一票否决回滚）</label>
             <input className="mono text-xs" value={constraintsText} onChange={(e) => setConstraintsText(e.target.value)} placeholder='例如 {"kpi_on_time_rate": ">=0.35", "illegal_actions": "<=0"}' />

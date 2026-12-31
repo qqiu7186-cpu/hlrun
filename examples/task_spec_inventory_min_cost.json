@@ -1,0 +1,20 @@
+{
+  "env": "examples/custom_env_plugin.py:InventoryReplenishmentEnv",
+  "task_name": "零售仓库补货成本最小化",
+  "template": "dispatch_policy",
+  "fitness_metric": "kpi_holding_cost",
+  "direction": "minimize",
+  "min_improvement_pct": 0.02,
+  "max_worst_regression": null,
+  "max_holdout_regression": null,
+  "constraints": {
+    "kpi_fill_rate": ">=0.75",
+    "illegal_actions": "<=0"
+  },
+  "kpi_labels": {
+    "holding_cost": "库存持有成本",
+    "fill_rate": "需求履约率",
+    "stockout_units": "缺货件数"
+  },
+  "domain_prompt": "库存补货业务：每天需求随机波动，高需求工况（留出集）平均需求更高。补货动作索引 0..4 对应补货量 [0, 20, 50, 100, 160]，最后一个动作是最大量补货而不是 hold。注意政策最小化的是 holding_cost（库存持有成本），同时需求履约率 kpi_fill_rate 不得低于 0.75。act 返回动作索引并务必钳制到 0 <= idx < len(actions)-1。"
+}

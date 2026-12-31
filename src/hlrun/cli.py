@@ -98,11 +98,18 @@ def build_parser() -> argparse.ArgumentParser:
     create.add_argument("--max-api-cost-usd", type=float, default=None)
     create.add_argument("--max-workers", type=int, default=4)
     create.add_argument("--constraints", default=None, help="JSON dict of hard business constraints")
+    create.add_argument("--task-spec", default=None, help="Path to task_spec JSON file (declarative domain-agnostic training task)")
 
     def _create(args):
         mgr = ExperimentManager(args.root)
+        ts_data = None
+        env_for_create = args.env
+        if args.task_spec:
+            ts_data = json.loads(Path(args.task_spec).read_text(encoding="utf-8"))
+            if ts_data.get("env") and env_for_create == "breakout":
+                env_for_create = str(ts_data["env"])
         res = mgr.create(
-            env_name=args.env,
+            env_name=env_for_create,
             policy_dir=args.policy,
             seeds=parse_seeds(args.seeds, DEFAULT_DEV_SEEDS),
             holdout_seeds=[] if args.no_holdout else parse_seeds(args.holdout_seeds, DEFAULT_HOLDOUT_SEEDS),
@@ -119,6 +126,7 @@ def build_parser() -> argparse.ArgumentParser:
             max_workers=args.max_workers,
             experiment_id=args.name,
             constraints=json.loads(args.constraints) if args.constraints else None,
+            task_spec=ts_data,
         )
         reports = write_reports(res["experiment_dir"])
         res["reports"] = reports
@@ -234,6 +242,18 @@ def build_parser() -> argparse.ArgumentParser:
         return 0
 
     imp.set_defaults(func=_improve)
+
+    tsk = sub.add_parser("task", help="Inspect or export declarative task_spec templates")
+    tsk_sub = tsk.add_subparsers(dest="task_cmd", required=True)
+    tpre = tsk_sub.add_parser("presets", help="Print built-in task_spec presets (breakout, dispatch, Gymnasium CartPole/MountainCar)")
+
+    def _task_presets(args):
+        from .task_spec import PRESET_TASKS
+        out = [p["task_spec"] for p in PRESET_TASKS]
+        _print(out, True)
+        return 0
+
+    tpre.set_defaults(func=_task_presets)
 
     cmp = sub.add_parser("compare", help="Compare two versions: metrics delta, complexity, diff and replays")
     cmp.add_argument("ref_a")

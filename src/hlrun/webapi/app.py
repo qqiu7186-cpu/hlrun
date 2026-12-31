@@ -125,6 +125,7 @@ def build_experiment_summary(manager: ExperimentManager, jobs: JobManager, exp_d
     return {
         "experiment_id": exp_dir.name,
         "environment": manifest.get("environment", "breakout"),
+        "task_spec": manifest.get("task_spec", {}),
         "created_at": manifest.get("created_at"),
         "champion_version": ledger.get_meta("champion_version", "v1"),
         "champion": _summary_row(best),
@@ -358,14 +359,24 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/system":
             self.send_json(self._srv.system_info())
             return
+        if path == "/api/task-presets":
+            from hlrun.task_spec import PRESET_TASKS
+            from hlrun.sandbox import SRC_ROOT
+            import os as _os
+            gym_py = Path.cwd() / ".venv-gym" / "bin" / "python"
+            gym_ready = gym_py.exists() or _os.path.exists(str(SRC_ROOT.resolve().parent / ".venv-gym" / "bin" / "python"))
+            self.send_json({"presets": PRESET_TASKS, "gym_ready": gym_ready})
+            return
         if path == "/api/template":
             req_env = (query.get("env") or ["breakout"])[0]
+            if req_env.startswith("gym:"):
+                req_env = "generic"
             if ":" in req_env:
                 req_env = "dispatch"
-            if req_env not in ("breakout", "ant", "dispatch"):
-                raise ValueError("env must be breakout, ant or dispatch")
+            if req_env not in ("breakout", "ant", "dispatch", "generic"):
+                raise ValueError("env must be breakout, ant, dispatch or generic")
             from hlrun.sandbox import SRC_ROOT
-            template = SRC_ROOT / "hlrun" / "templates" / ("dispatch_policy" if req_env == "dispatch" else ("ant_policy" if req_env == "ant" else "default_policy"))
+            template = SRC_ROOT / "hlrun" / "templates" / ("dispatch_policy" if req_env == "dispatch" else ("ant_policy" if req_env == "ant" else ("generic_policy" if req_env == "generic" else "default_policy")))
             files = {}
             for p in sorted(template.rglob("*")):
                 if p.is_file() and "__pycache__" not in p.parts:
@@ -374,7 +385,7 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
                 "files": files,
                 "defaults": {
                     "env": req_env, "seeds": "1..10", "holdout_seeds": "1000..1009", "audit_seeds": "2000..2009",
-                    "min_mean_delta": (5.0 if req_env == "ant" else 2.0), "max_worst_regression": 0.0, "max_holdout_regression": (80.0 if req_env == "ant" else 25.0),
+                    "min_mean_delta": (5.0 if req_env == "ant" else (2.0 if req_env != "generic" else None)), "max_worst_regression": (0.0 if req_env != "generic" else None), "max_holdout_regression": (80.0 if req_env == "ant" else (25.0 if req_env != "generic" else None)),
                     "max_iterations": 3, "branches": 1, "max_env_steps": 10_000_000, "max_workers": 4,
                     "sandbox": "local", "image": "python:3.12-slim", "agent": "demo", "command": "claude -p --output-format json --permission-mode acceptEdits",
                 },
@@ -789,8 +800,8 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
         env_name = body.get("env", "breakout")
         if env_name == "mujoco_ant":
             env_name = "ant"
-        if env_name not in ("breakout", "ant", "dispatch") and ":" not in env_name:
-            raise ValueError("env must be 'breakout', 'ant', 'dispatch' or custom 'path/to/env.py:ClassName'")
+        if env_name not in ("breakout", "ant", "dispatch") and ":" not in env_name and not env_name.startswith("gym:"):
+            raise ValueError("env must be 'breakout', 'ant', 'dispatch', 'gym:<EnvId>' or custom 'path/to/env.py:ClassName'")
         seeds = parse_seeds(body.get("seeds"), DEFAULT_DEV_SEEDS)
         disable_holdout = bool(body.get("disable_holdout", False))
         holdout_seeds = [] if disable_holdout else parse_seeds(body.get("holdout_seeds"), DEFAULT_HOLDOUT_SEEDS)
@@ -835,21 +846,22 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
             "audit_seeds": audit_seeds,
             "name": body.get("name"),
             "max_steps": body.get("max_steps"),
-            "min_mean_delta": float(body.get("min_mean_delta", 2.0)),
+            "min_mean_delta": body.get("min_mean_delta"),
             "std_penalty": float(body.get("std_penalty", 0.0)),
-            "max_worst_regression": float(body.get("max_worst_regression", 0.0)),
-            "max_holdout_regression": float(body.get("max_holdout_regression", 25.0)),
+            "max_worst_regression": body.get("max_worst_regression"),
+            "max_holdout_regression": body.get("max_holdout_regression"),
             "disable_holdout": disable_holdout,
             "max_env_steps": int(body.get("max_env_steps", 10_000_000)),
             "max_api_cost_usd": body.get("max_api_cost_usd"),
             "max_workers": int(body.get("max_workers", 4)),
             "sandbox_config": sandbox_cfg,
             "constraints": body.get("constraints") or {},
+            "task_spec": body.get("task_spec"),
         }
         improve_params = self._validate_improve_params({**body, "max_iterations": max(1, max_iterations)}) if max_iterations > 0 else {}
         improve_params.pop("sandbox", None)
         improve_params.pop("image", None)
-        improve_params["constraints"] = create_params["constraints"]
+        improve_params["constraints"] = body.get("constraints")
 
         params = {"create": create_params, "sandbox": sandbox_backend, "image": body.get("image"), **improve_params}
         if policy_files is not None:
