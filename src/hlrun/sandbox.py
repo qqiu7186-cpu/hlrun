@@ -273,6 +273,38 @@ class SandboxExecutor:
             self.config.test_timeout_sec,
         )
 
+    def run_probe_script(self, policy_snapshot: Path, script_rel: str, work_dir: Path, env_name: str = "breakout") -> CommandOutcome:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        out_json = (work_dir / f"{Path(script_rel).stem}_result.json").resolve()
+        if self.config.backend == "docker":
+            cfg = self.config
+            name = f"hlrun-probe-{os.getpid()}-{uuid.uuid4().hex[:10]}"
+            cmd = self._docker_base(
+                name, policy_snapshot,
+                extra_mounts=["-v", f"{SRC_ROOT}:/opt/hl_src:ro", "-v", f"{work_dir.resolve()}:/probe_out:rw", "-w", "/tmp"],
+            ) + [
+                cfg.image, "-I", "-B", "/opt/hl_src/hlrun/probe_runner.py",
+                "--src-root", "/opt/hl_src", "--policy-dir", "/policy",
+                "--env", env_name, "--script", script_rel, "--output", f"/probe_out/{Path(script_rel).stem}_result.json",
+            ]
+            return self._execute(
+                cmd, Path.cwd(), work_dir / f"{Path(script_rel).stem}.stdout.log",
+                work_dir / f"{Path(script_rel).stem}.stderr.log", min(90.0, self.config.timeout_sec),
+                docker_container_name=name,
+            )
+        py = self.config.python_executable or sys.executable
+        cmd = [
+            py, "-B", str(SRC_ROOT / "hlrun" / "probe_runner.py"),
+            "--src-root", str(SRC_ROOT), "--policy-dir", str(policy_snapshot.resolve()),
+            "--env", env_name, "--script", script_rel, "--output", str(out_json),
+        ]
+        return self._execute(
+            cmd, policy_snapshot.resolve(),
+            work_dir / f"{Path(script_rel).stem}.stdout.log",
+            work_dir / f"{Path(script_rel).stem}.stderr.log",
+            min(90.0, self.config.timeout_sec),
+        )
+
     def run_contract_checks(self, policy_snapshot: Path, work_dir: Path, env_name: str = "breakout") -> CommandOutcome:
         if self.config.backend == "docker":
             cfg = self.config

@@ -667,6 +667,17 @@ class ExperimentManager:
                     stop_reason = "cancelled"
                     break
 
+                # 2b) Handle diagnostic probes and pure-memory maintenance separately from policy gates.
+                special_states = [
+                    st for st in branches_state
+                    if st["preflight_ok"] and (
+                        st["proposal"]["change_type"] == "probe" or st["changed_files"] == ["memory.md"]
+                    )
+                ]
+                for st in special_states:
+                    self._run_special_branch(ledger, repo, st, parent, manifest, sandbox_config)
+                    st["recorded_separately"] = True
+
                 # 3) Test gate (unit + immutable platform contract/source audit) concurrently.
                 test_passed_states = []
 
@@ -681,12 +692,12 @@ class ExperimentManager:
                     emit({"type": "branch_tests_done", "branch_index": st["branch_index"], "run_id": st["run_id"], "passed": passed})
 
                 with ThreadPoolExecutor(max_workers=max(1, min(branches, max_workers_global(manifest)))) as pool:
-                    tasks = [st for st in branches_state if st["preflight_ok"]]
+                    tasks = [st for st in branches_state if st["preflight_ok"] and not st.get("recorded_separately")]
                     list(pool.map(test_one, tasks))
                 if cancelled():
                     stop_reason = "cancelled"
                     break
-                test_passed_states = [st for st in branches_state if st["preflight_ok"] and st["tests_passed"]]
+                test_passed_states = [st for st in branches_state if st["preflight_ok"] and st["tests_passed"] and not st.get("recorded_separately")]
 
                 # Optional smoke stage for catastrophic candidates before full dev evaluation.
                 if smoke_seeds_count > 0 and test_passed_states and len(manifest["seeds"]) > smoke_seeds_count:
@@ -754,15 +765,20 @@ class ExperimentManager:
                         key=lambda s: (s["dev_admitted"], round(s["objective"], 6), -float(s["complexity"]["complexity_score"])),
                     )
                 else:
-                    stall_count += 1
-                    # Pick first preflight/test state just to record the iteration failure cleanly.
-                    best_dev = next(iter(branches_state), None)
+                    has_normal_attempt = any(not st.get("recorded_separately") for st in branches_state)
+                    if has_normal_attempt:
+                        stall_count += 1
+                    best_dev = None
 
                 winner = None
                 if evaluated_states and best_dev is not None:
                     rejection_summary = "; ".join(best_dev["gate_reasons"]) or "all evaluated branches failed admission or sealed holdout gates"
                 else:
-                    rejection_summary = "No branch reached dev evaluation (preflight/test/smoke rejected or agent failed)"
+                    rejection_summary = (
+                        "probe/memory maintenance round completed"
+                        if special_states and not any(not st.get("recorded_separately") for st in branches_state)
+                        else "No branch reached dev evaluation (preflight/test/smoke rejected or agent failed)"
+                    )
                 if best_dev is not None and best_dev["dev_admitted"]:
                     cand_holdout = None
                     parent_holdout = ledger.get_holdout(parent["run_id"])
@@ -785,7 +801,7 @@ class ExperimentManager:
 
                 # Persist branch outcomes and decisions (holdout numbers never enter decision.json or JSONL).
                 for st in branches_state:
-                    if st is winner:
+                    if st is winner or st.get("recorded_separately"):
                         continue
                     if st["agent_error"]:
                         reason = st["preflight_reason"]
@@ -942,6 +958,100 @@ class ExperimentManager:
             reasons.append("tests failed")
         st["gate_reasons"] = reasons
         st["dev_admitted"] = not reasons
+
+    def _run_special_branch(self, ledger: Ledger, repo: PolicyRepo, st: dict[str, Any], parent: dict[str, Any], manifest: dict[str, Any], sandbox_config: SandboxConfig) -> None:
+        run_dir: Path = st["run_dir"]
+        snap_dir = run_dir / "policy_snapshot"
+        st["repo"].export_snapshot(snap_dir, ref=None)
+        st["complexity"] = analyze_policy(snap_dir)
+        change_type = st["proposal"]["change_type"]
+        proposal = dict(st["proposal"])
+
+        if change_type == "probe":
+            scripts = [f for f in st["changed_files"] if f.startswith("tests/probe") and f.endswith(".py")]
+            if not scripts:
+                st["recorded_separately"] = True
+                ledger.append_event("probe_invalid", {"run_id": st["run_id"], "reason": "no tests/probe*.py changed"})
+                row = self._row_from_eval(
+                    {"run_id": st["run_id"], "commit": "uncommitted", "split": "dev", "seeds": [], "tests_passed": False},
+                    st["run_id"], run_dir, parent["run_id"], parent["policy_version"], "probe",
+                    st["complexity"], _diff_identifier(st["worktree"], st["repo"]),
+                    proposal=proposal, rejection_reason="probe rejected: no tests/probe*.py script changed", status="rejected",
+                    cost_usd=st.get("cost_usd", 0.0),
+                )
+                ledger.record_run(row)
+                return
+
+            executor = SandboxExecutor(sandbox_config)
+            findings = []
+            total_env_steps = 0
+            all_ok = True
+            for idx, script in enumerate(scripts[:5]):
+                work_sub = run_dir / "probes" / f"p{idx}"
+                outcome = executor.run_probe_script(snap_dir, script, work_sub, env_name=manifest["environment"])
+                stdout_txt = _read_tail(outcome.stdout_path, 2400)
+                stderr_txt = _read_tail(outcome.stderr_path, 800)
+                ok = outcome.returncode == 0 and not outcome.timed_out and not outcome.cancelled
+                all_ok = all_ok and ok
+                steps_spent = 0
+                for jf in work_sub.glob("*_result.json"):
+                    try:
+                        steps_spent += int(json.loads(jf.read_text()).get("env_steps", 0))
+                    except Exception:
+                        pass
+                total_env_steps += steps_spent
+                findings.append(f"[{script} ok={ok}]\n{stdout_txt}" + (f"\nstderr: {stderr_txt}" if stderr_txt and not ok else ""))
+
+            merged_findings = _tail("\n\n".join(findings), 6000)
+            (run_dir / "probe_findings.json").write_text(json.dumps({"findings": merged_findings, "env_steps": total_env_steps, "ok": all_ok}, ensure_ascii=False, indent=2), encoding="utf-8")
+            # Save probe scripts + memory into an immutable git object (tag probe-<run_id>, not a champion tag).
+            repo.checkout_ref(parent["git_commit"])
+            _safe_copy_worktree_files(snap_dir, repo.path, st["changed_files"])
+            repo._git("add", "-A")
+            repo._git("commit", "-q", "--allow-empty", "-m", f"[probe] {proposal.get('signature', 'probe')}")
+            probe_commit = repo.head()
+            repo._git("tag", f"probe-{st['run_id']}", probe_commit)
+            repo.checkout_ref("champion")
+
+            history_list = list(ledger.get_meta("probe_history", []))
+            mem_after = (snap_dir / "memory.md").read_text(encoding="utf-8") if (snap_dir / "memory.md").exists() else ""
+            history_list.append({
+                "run_id": st["run_id"], "tag": f"probe-{st['run_id']}", "signature": proposal.get("signature", ""),
+                "ok": all_ok, "env_steps": total_env_steps, "findings": merged_findings, "memory_after_probe": mem_after,
+            })
+            ledger.set_meta("probe_history", history_list[-10:])
+
+            row = self._row_from_eval(
+                {"run_id": st["run_id"], "commit": probe_commit, "split": "dev", "seeds": [], "tests_passed": None},
+                st["run_id"], run_dir, parent["run_id"], parent["policy_version"], "probe",
+                st["complexity"], probe_commit[:12], proposal={**proposal, "feedback": merged_findings[:1500]},
+                rejection_reason=None, status="probe_recorded", cost_usd=st.get("cost_usd", 0.0),
+            )
+            row["environment_steps"] = total_env_steps
+            row["score_mean"] = None
+            row["score_std"] = None
+            row["score_worst"] = None
+            row["success_rate"] = None
+            ledger.record_run(row)
+            return
+
+        # Pure memory.md update: commit onto lineage as an annotated HS bookkeeping commit (keeps metrics identical).
+        repo.checkout_ref(parent["git_commit"])
+        _safe_copy_worktree_files(snap_dir, repo.path, ["memory.md"])
+        repo._git("add", "memory.md")
+        repo._git("commit", "-q", "-m", f"[memory] update HS cross-round memory ({st['run_id']})")
+        new_commit = repo.head()
+        mem_tag = f"memory-{st['run_id']}"
+        repo.tag(mem_tag, new_commit)
+        repo.checkout_ref("champion")
+        parent_exp = json.loads(Path(parent["experiment_json"]).read_text(encoding="utf-8"))
+        row = self._row_from_eval(
+            {**parent_exp, "commit": new_commit, "run_id": st["run_id"]},
+            st["run_id"], run_dir, parent["run_id"], parent["policy_version"], "memory",
+            st["complexity"], new_commit[:12], proposal=proposal, rejection_reason=None, status="memory_updated",
+            cost_usd=st.get("cost_usd", 0.0),
+        )
+        ledger.record_run(row, decision={"accepted": True, "version_tag": parent["policy_version"], "commit": new_commit, "reason": f"memory update ({mem_tag})"})
 
     def _record_branch(
         self, ledger: Ledger, st: dict[str, Any], parent_run_id: str,

@@ -60,10 +60,10 @@ try {
 
   // 1. Overview dashboard
   await page.goto(`${baseUrl}/#/overview`, { waitUntil: 'networkidle' });
-  await page.getByRole('heading', { name: '让 Coding Agent 持续进化可运行的策略系统' }).waitFor();
+  await page.locator('h1.page-title', { hasText: '实验' }).waitFor();
   await page.waitForTimeout(800);
   const bodyText = await page.locator('body').innerText();
-  assert(bodyText.includes('HLRun'), 'Brand missing on overview');
+  assert(bodyText.includes('hlrun'), 'Brand missing on overview');
   await page.screenshot({ path: path.join(outDir, '01-overview.png') });
   console.log('✓ 01 overview rendered');
 
@@ -86,7 +86,7 @@ try {
   assert(jobParam, `job id not found in URL ${page.url()}`);
   const doneJob = await waitJobDone(jobParam, 150000);
   assert(doneJob.status === 'succeeded', `create_and_evolve job status ${doneJob.status}: ${doneJob.error || ''}`);
-  await page.waitForFunction(() => document.body.innerText.includes('Champion v2'), { timeout: 20000 });
+  await page.waitForFunction(() => (document.querySelector('.champion-inline')?.textContent || '').includes('v2'), null, { timeout: 30000 });
   const monText = await page.locator('body').innerText();
   assert(monText.includes('v2'), 'UI did not show v2 promotion after job succeeded');
   console.log(`✓ 03 live evolution job finished via UI -> champion ${doneJob.result?.champion_version}`);

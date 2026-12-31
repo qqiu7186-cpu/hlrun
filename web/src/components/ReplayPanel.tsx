@@ -15,17 +15,17 @@ function drawFrame(canvas: HTMLCanvasElement | null, traj: Trajectory, idx: numb
   }
   ctx.save();
   ctx.scale(scale, scale);
-  ctx.fillStyle = '#0b1324';
+  ctx.fillStyle = '#f8f9fa';
   ctx.fillRect(0, 0, traj.width, traj.height);
 
-  ctx.strokeStyle = '#1e293b';
+  ctx.strokeStyle = '#dee2e6';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(0, 22);
   ctx.lineTo(traj.width, 22);
   ctx.stroke();
 
-  const palette = ['#f87171', '#fb923c', '#facc15', '#4ade80', '#38bdf8', '#a78bfa'];
+  const palette = ['#e05252', '#ef8b3a', '#e5b80b', '#34a853', '#0066cc'];
   const safeIdx = Math.min(Math.max(0, idx), traj.frames.length - 1);
   const frame = traj.frames[safeIdx];
   const bricks = frame.bricks || [];
@@ -38,20 +38,20 @@ function drawFrame(canvas: HTMLCanvasElement | null, traj: Trajectory, idx: numb
     ctx.fill();
   }
 
-  ctx.fillStyle = '#e2e8f0';
+  ctx.fillStyle = '#0066cc';
   ctx.beginPath();
   ctx.roundRect(frame.paddle ?? 0, traj.paddle_y ?? 278, traj.paddle_width ?? 58, traj.paddle_height ?? 10, 3);
   ctx.fill();
 
-  ctx.shadowColor = '#38bdf8';
-  ctx.shadowBlur = 8;
-  ctx.fillStyle = '#ffffff';
+  ctx.shadowColor = 'rgba(0,0,0,0.15)';
+  ctx.shadowBlur = 3;
+  ctx.fillStyle = '#212529';
   ctx.beginPath();
   ctx.arc(frame.ball?.[0] ?? 200, frame.ball?.[1] ?? 150, traj.ball_radius ?? 5, 0, Math.PI * 2);
   ctx.fill();
   ctx.shadowBlur = 0;
 
-  ctx.fillStyle = '#94a3b8';
+  ctx.fillStyle = '#495057';
   ctx.font = '10px ui-monospace, monospace';
   ctx.fillText(`STEP ${frame.step}   SCORE ${frame.score}`, 8, 14);
   ctx.fillText(`bricks ${bricks.length}`, traj.width - 74, 14);
@@ -71,7 +71,7 @@ function drawFrame3D(canvas: HTMLCanvasElement | null, traj: Trajectory, idx: nu
   }
   ctx.save();
   ctx.scale(dpr, dpr);
-  ctx.fillStyle = '#0a1222';
+  ctx.fillStyle = '#f8f9fa';
   ctx.fillRect(0, 0, W, H);
 
   const safeIdx = Math.min(Math.max(0, idx), traj.frames.length - 1);
@@ -91,7 +91,7 @@ function drawFrame3D(canvas: HTMLCanvasElement | null, traj: Trajectory, idx: nu
   }
 
   // Ground grid centered on torso x,y
-  ctx.strokeStyle = '#1c2b44';
+  ctx.strokeStyle = '#e3e6ea';
   ctx.lineWidth = 1;
   for (let g = -5; g <= 5; g++) {
     const a = project(tx + g * 0.35, ty - 2.2, 0);
@@ -111,7 +111,7 @@ function drawFrame3D(canvas: HTMLCanvasElement | null, traj: Trajectory, idx: nu
   ctx.beginPath(); ctx.arc(startP[0], startP[1], 5, 0, Math.PI * 2); ctx.stroke();
 
   // Walking path trace on ground
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+  ctx.strokeStyle = 'rgba(0, 102, 204, 0.65)';
   ctx.lineWidth = 2;
   ctx.beginPath();
   for (let i = 0; i <= safeIdx; i += 2) {
@@ -129,23 +129,23 @@ function drawFrame3D(canvas: HTMLCanvasElement | null, traj: Trajectory, idx: nu
     const b = project(s[3], s[4], s[5]);
     const depth = (a[2] + b[2]) / 2;
     const legHue = [199, 142, 32, 280][Math.floor(i / 3) % 4];
-    ctx.strokeStyle = `hsl(${legHue}, 82%, ${Math.round(50 + depth * 14)}%)`;
+    ctx.strokeStyle = `hsl(${legHue}, 82%, ${Math.round(34 + depth * 9)}%)`;
     ctx.lineWidth = Math.max(3, 6.5 * depth);
     ctx.lineCap = 'round';
     ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
   });
 
   const torso = project(tx, ty, frame.torso?.[2] ?? 0.5);
-  ctx.fillStyle = '#f8fafc';
-  ctx.shadowColor = '#38bdf8';
-  ctx.shadowBlur = 12;
+  ctx.fillStyle = '#212529';
+  ctx.shadowColor = 'rgba(0,0,0,0.12)';
+  ctx.shadowBlur = 4;
   ctx.beginPath(); ctx.arc(torso[0], torso[1], 9 * torso[2], 0, Math.PI * 2); ctx.fill();
   ctx.shadowBlur = 0;
 
-  ctx.fillStyle = '#94a3b8';
+  ctx.fillStyle = '#495057';
   ctx.font = '10px ui-monospace, monospace';
   ctx.fillText(`STEP ${frame.step}  SCORE ${frame.score}  DIST ${(frame.dist ?? 0).toFixed(2)}m / 6.5m`, 10, 17);
-  ctx.fillStyle = '#64748b';
+  ctx.fillStyle = '#868e96';
   ctx.fillText('拖动画面旋转视角', W - 92, H - 10);
   ctx.restore();
 }

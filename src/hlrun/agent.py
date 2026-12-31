@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-VALID_CHANGE_TYPES = {"structural", "scalar", "refactor"}
+VALID_CHANGE_TYPES = {"structural", "scalar", "refactor", "probe"}
 
 
 class NoMoreProposals(RuntimeError):
@@ -144,13 +144,13 @@ Hard rules:
 2. Only modify allowed files listed in evidence. Never touch environment physics, scoring, max_steps, or tests outside the repo.
 3. Policy code receives ONLY `observation` in memory and returns an integer in {{-1, 0, 1}}. `reset()` takes no arguments and is never given the environment seed.
 4. Policy modules must pass a static source audit: NO imports of os/subprocess/socket/ctypes/urllib/pathlib/shutil/etc., NO open()/eval()/exec() calls.
-5. Do not memorize seeds or hardcode per-episode trajectories. Add a regression test in tests/ for the failure you target.
+5. Do not memorize seeds or hardcode per-episode trajectories. Add a regression test in tests/ for the failure you target. Maintain `memory.md` (cross-round HS memory). Use `change_type: "probe"` with a script in `tests/probe_<name>.py` when you need environment measurements before editing policy code.
 6. Run `python3 -m unittest discover -s tests -v` yourself if helpful before finishing.
 7. After editing files, output ONE JSON object (preferably in a ```json fenced block) with EXACTLY these fields:
 {{
   "diagnosis": "...",
   "hypothesis": "...",
-  "change_type": "structural" | "scalar" | "refactor",
+  "change_type": "structural" | "scalar" | "refactor" | "probe",
   "signature": "short_snake_case_identifier",
   "changed_files": ["relative/path.py", "tests/test_x.py"],
   "expected_metric": "..."

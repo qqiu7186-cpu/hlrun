@@ -79,7 +79,7 @@ export function JobsPage({ initialJobId }: { initialJobId?: string }) {
             <div className="panel">
               <div className="flex-between wrap gap-xs mb-sm">
                 <div>
-                  <h3 className="panel-title mb-xs">{selected.label}</h3>
+                  <h2 className="panel-title mb-xs">{selected.label}</h2>
                   <div className="muted text-xs mono">{selected.job_id}</div>
                 </div>
                 <div className="flex-center gap-xs">

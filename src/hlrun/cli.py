@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import time
 import sys
 from pathlib import Path
 
@@ -179,8 +180,10 @@ def build_parser() -> argparse.ArgumentParser:
     imp = agent_sub.add_parser("improve", help="Run evidence -> proposal -> test/eval gate -> version evolution")
     imp.add_argument("experiment", nargs="?", default="latest")
     imp.add_argument("--max-iterations", type=int, default=5)
-    imp.add_argument("--agent", choices=["demo", "command"], default=None, help="demo (offline deterministic) or command")
+    imp.add_argument("--agent", choices=["demo", "command", "session"], default=None, help="demo (offline pipeline fixture), command (headless CLI agent), or session (external coding-agent session bridge)")
     imp.add_argument("--command", default=None, help="Headless coding agent command; prompt is piped via stdin. E.g. 'claude -p' or 'codex exec -'")
+    imp.add_argument("--session-dir", default=None, help="Bridge directory for external session-based coding agents (--agent session)")
+    imp.add_argument("--session-timeout-sec", type=float, default=1800.0)
     imp.add_argument("--agent-timeout-sec", type=float, default=900.0)
     imp.add_argument("--branches", type=int, default=1, help="Parallel competing hypotheses per iteration")
     imp.add_argument("--parent-strategy", choices=["best", "score_child_prop", "random"], default="best")
@@ -189,7 +192,13 @@ def build_parser() -> argparse.ArgumentParser:
     imp.add_argument("--smoke-seeds", type=int, default=0, help="Optional cheap smoke-stage seed count before full dev eval")
 
     def _improve(args):
-        if args.command:
+        if args.agent == "session":
+            from pathlib import Path as _Path
+            from .session_agent import ExternalSessionAgent
+            sdir = args.session_dir or str(_Path(args.root).resolve() / "hl_sessions" / f"session-{int(time.time())}")
+            client = ExternalSessionAgent(sdir, timeout_sec=args.session_timeout_sec)
+            print(f"External session bridge directory: {sdir}", flush=True)
+        elif args.command:
             client = CommandAgentClient(args.command, timeout_sec=args.agent_timeout_sec)
         elif args.agent in (None, "demo"):
             client = DemoAgent()

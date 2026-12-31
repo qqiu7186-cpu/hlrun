@@ -415,6 +415,10 @@ class JobManager:
 
     def _build_client(self, params: dict[str, Any]):
         agent_kind = params.get("agent", "demo")
+        if agent_kind == "session":
+            from ..session_agent import ExternalSessionAgent
+            sdir = params.get("session_dir") or str(self.mgr.root / "hl_sessions" / f"job-{int(time.time())}")
+            return ExternalSessionAgent(sdir, timeout_sec=float(params.get("session_timeout_sec", 1800.0)))
         if agent_kind == "command":
             cmd = (params.get("command") or "").strip()
             if not cmd:

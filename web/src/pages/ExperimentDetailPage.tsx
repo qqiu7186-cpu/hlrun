@@ -195,22 +195,24 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
 
   return (
     <div>
-      <div className="exp-header panel">
+      <div className="exp-header-unframed">
         <div className="flex-between wrap gap-md">
           <div>
-            <div className="muted text-xs mb-xs">实验详情 · <code>{s.environment}</code> · 沙盒 {s.sandbox_backend}{s.sandbox_backend === 'docker' ? ` (${s.sandbox_image})` : ''}</div>
-            <h1 className="mb-xs mono">{s.experiment_id}</h1>
-            <div className="flex-center wrap gap-xs">
-              <span className="tag tag-blue">Champion {s.champion_version}</span>
-              <span className="tag tag-slate">dev 种子 {s.dev_seeds.length} 个</span>
-              <span className="tag tag-slate">隐藏留出 {s.holdout_count} 个</span>
-              {s.busy && <span className="tag tag-amber"><span className="pulse-dot mr-xs" />有任务进行中</span>}
+            <h1 className="page-title mono mb-xs">{s.experiment_id}</h1>
+            <div className="page-subtitle">
+              环境 <span className="mono">{s.environment === 'ant' ? '3D MuJoCo Ant' : 'Breakout'}</span>（{s.sandbox_backend} 沙盒）
+              <span className="meta-sep">|</span> dev 种子 {s.dev_seeds.length} 个
+              <span className="meta-sep">|</span> 隐藏留出 {s.holdout_count} 个
+              {s.busy && <span className="text-amber font-semibold" style={{ marginLeft: 8 }}>（有后台任务正在运行）</span>}
             </div>
           </div>
           <div className="flex-center wrap gap-xs">
             <button className="btn btn-ghost btn-sm" onClick={loadDetail}><RefreshCw size={14} /> 刷新</button>
-            <button className="btn btn-primary btn-sm" onClick={() => switchTab('monitor')}><Sparkles size={14} /> 继续进化</button>
+            <button className="btn btn-primary btn-sm" onClick={() => switchTab('monitor')}>继续进化</button>
           </div>
+        </div>
+        <div className="champion-inline mt-sm">
+          当前 Champion：<span className="mono font-semibold text-blue">{s.champion_version}</span>
         </div>
       </div>
 
@@ -240,7 +242,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
           <div className="two-one-grid mt-md">
             <div className="panel">
               <div className="flex-between mb-sm">
-                <h3 className="panel-title mb-0">得分演化曲线（dev 固定种子）</h3>
+                <h2 className="panel-title mb-0">得分演化曲线（dev 固定种子）</h2>
                 <span className="muted text-xs">点击节点查看提案与 diff</span>
               </div>
               <ScoreCurve
@@ -250,7 +252,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
               />
             </div>
             <div className="panel">
-              <h3 className="panel-title">当前主要问题（Champion）</h3>
+              <h2 className="panel-title">当前主要问题（Champion）</h2>
               <FailureBars reasons={champ?.failure_reasons || {}} />
               {topFailure && (
                 <div className="info-box text-xs mt-md">
@@ -267,7 +269,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
           <div className="panel mt-md">
             <div className="flex-between wrap gap-sm mb-md">
               <div className="flex-center gap-sm">
-                <h3 className="panel-title mb-0">版本与候选实验记录</h3>
+                <h2 className="panel-title mb-0">版本与候选实验记录</h2>
                 <div className="seg-group">
                   <button className={`seg-btn ${statusFilter === 'all' ? 'active' : ''}`} onClick={() => setStatusFilter('all')}>全部</button>
                   <button className={`seg-btn ${statusFilter === 'accepted' ? 'active' : ''}`} onClick={() => setStatusFilter('accepted')}>已采纳</button>
@@ -331,12 +333,12 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
           <div className="panel">
             <div className="flex-between wrap gap-md">
               <div className="flex-center wrap gap-sm">
-                <h3 className="panel-title mb-0">版本 A</h3>
+                <h2 className="panel-title mb-0">版本 A</h2>
                 <select value={effectiveCmpFrom} onChange={(e) => setCmpFrom(e.target.value)}>
                   {versionOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>
                 <span className="muted">对比</span>
-                <h3 className="panel-title mb-0">版本 B</h3>
+                <h2 className="panel-title mb-0">版本 B</h2>
                 <select value={effectiveCmpTo} onChange={(e) => setCmpTo(e.target.value)}>
                   {versionOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>
@@ -369,7 +371,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
 
           {cmpData && cmpData.per_seed?.length > 0 && (
             <div className="panel mt-md">
-              <h3 className="panel-title">逐种子得分与终止原因对比</h3>
+              <h2 className="panel-title">逐种子得分与终止原因对比</h2>
               <div className="table-wrap">
                 <table className="data-table">
                   <thead><tr><th>Seed</th><th>版本 A 得分</th><th>A 终止原因</th><th>版本 B 得分</th><th>B 终止原因</th><th>差值 (B−A)</th><th>胜负</th></tr></thead>
@@ -394,7 +396,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
           {cmpData && (
             <div className="panel mt-md">
               <div className="flex-between mb-xs">
-                <h3 className="panel-title mb-0">代码差异（git diff）</h3>
+                <h2 className="panel-title mb-0">代码差异（git diff）</h2>
                 <span className="muted text-xs mono">{cmpData.diff_stat}</span>
               </div>
               <DiffView diff={cmpData.diff} maxHeight={620} />
@@ -407,7 +409,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
         <div className="mt-md monitor-grid">
           <div className="monitor-left">
             <div className="panel mb-md">
-              <h3 className="panel-title">提交新进化任务</h3>
+              <h2 className="panel-title">提交新进化任务</h2>
               <p className="muted text-xs mt-xs">任务进入后台队列异步执行；同一实验的其他任务会排队等待，不会并发污染 Git 仓库。可随时取消。</p>
               <div className="seg-group mb-sm">
                 <button className={`seg-btn ${impAgent === 'demo' ? 'active' : ''}`} onClick={() => setImpAgent('demo')}>内置 DemoAgent</button>
@@ -444,7 +446,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
             </div>
 
             <div className="panel mb-md">
-              <h3 className="panel-title">手动评估某个版本</h3>
+              <h2 className="panel-title">手动评估某个版本</h2>
               <div className="flex-center wrap gap-xs">
                 <select value={evalRef} onChange={(e) => setEvalRef(e.target.value)}>
                   <option value="latest">latest (champion)</option>
@@ -458,7 +460,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
             </div>
 
             <div className="panel">
-              <h3 className="panel-title">本实验的任务历史 ({detail.jobs.length})</h3>
+              <h2 className="panel-title">本实验的任务历史 ({detail.jobs.length})</h2>
               {detail.jobs.length === 0 ? (
                 <div className="muted text-sm">尚未从平台启动过任务（当前实验可能由 CLI 创建）。上方提交一个任务即可开始实时监控。</div>
               ) : (
@@ -489,7 +491,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
                 </div>
                 <div className="panel">
                   <div className="flex-between mb-sm">
-                    <h3 className="panel-title mb-0">实时运行日志流</h3>
+                    <h2 className="panel-title mb-0">实时运行日志流</h2>
                     <span className={`tag ${sseConnected ? 'tag-green' : 'tag-amber'}`}>{sseConnected ? 'SSE 实时推送中' : '轮询模式'}</span>
                   </div>
                   <div className="log-terminal log-terminal-tall">
@@ -513,7 +515,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
       {tab === 'data' && (
         <div className="two-col-equal mt-md">
           <div className="panel">
-            <h3 className="panel-title">环境契约与门禁阈值（只读）</h3>
+            <h2 className="panel-title">环境契约与门禁阈值（只读）</h2>
             <pre className="code-viewer">{JSON.stringify({
               platform_fingerprint: detail.manifest.platform_fingerprint,
               max_steps: detail.manifest.max_steps,
@@ -526,7 +528,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
             }, null, 2)}</pre>
           </div>
           <div className="panel">
-            <h3 className="panel-title">Git 版本历史与账本统计</h3>
+            <h2 className="panel-title">Git 版本历史与账本统计</h2>
             <pre className="code-viewer" style={{ minHeight: 120 }}>{detail.git_log || '(no commits)'}</pre>
             <div className="kv-stack text-sm mt-sm">
               <div><span className="muted">累计环境步数（含留出/测试/评估）：</span><b>{detail.summary.total_environment_steps.toLocaleString()}</b></div>

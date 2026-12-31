@@ -1,0 +1,39 @@
+{
+  "v1": {
+    "score_mean": 221.2,
+    "score_std": 152.872,
+    "score_worst": 0.0,
+    "score_best": 450.0,
+    "success_rate": 0.08,
+    "timeout_rate": 0.36,
+    "failure_reasons": {
+      "missed_ball": 28,
+      "timeout": 18
+    },
+    "commit": "4f531f43"
+  },
+  "v2": {
+    "score_mean": 378.0,
+    "score_std": 166.648,
+    "score_worst": 0.0,
+    "score_best": 450.0,
+    "success_rate": 0.84,
+    "timeout_rate": 0.0,
+    "failure_reasons": {
+      "missed_ball": 8
+    },
+    "commit": "363509c8"
+  },
+  "v4": {
+    "score_mean": 378.0,
+    "score_std": 166.648,
+    "score_worst": 0.0,
+    "score_best": 450.0,
+    "success_rate": 0.84,
+    "timeout_rate": 0.0,
+    "failure_reasons": {
+      "missed_ball": 8
+    },
+    "commit": "448b97b5"
+  }
+}

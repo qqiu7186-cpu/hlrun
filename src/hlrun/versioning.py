@@ -9,7 +9,7 @@ import subprocess
 import tarfile
 from pathlib import Path
 
-ALLOWED_EXACT = {"policy.py", "state_detector.py", "controller.py", "config.yaml"}
+ALLOWED_EXACT = {"policy.py", "state_detector.py", "controller.py", "config.yaml", "memory.md"}
 ALLOWED_PATTERNS = ("tests/**/*.py", "tests/*.py", "*.py")
 FORBIDDEN_PATTERNS = (
     "environment/**", "env/**", "scoring.py", "scorer.py", "reward.py",

@@ -153,12 +153,14 @@ def build_evidence(
         "recent_accepted_lessons": recent_lessons,
         "dead_ends_do_not_repeat": ledger.dead_ends(limit=6),
         "current_complexity": {k: v for k, v in complexity.items() if k != "per_file"},
+        "current_memory_md": _combined_memory(repo.path, ledger.get_meta("probe_history", [])),
+        "recent_probe_findings": ledger.get_meta("probe_history", [])[-5:],
         "diff_vs_v1": diff_vs_baseline,
         "budget": budget,
         "journal_tail_jsonl": ledger.journal_tail(max_journal_chars),
         "allowed_to_modify": {
             "exact": sorted(ALLOWED_EXACT),
-            "patterns": ["tests/*.py (regression tests)", "new root-level *.py modules"],
+            "patterns": ["tests/test_*.py (regression tests)", "tests/probe_*.py (diagnostic probe scripts)", "new root-level *.py modules", "memory.md (cross-round explicit memory)"],
             "forbidden_patterns": list(FORBIDDEN_PATTERNS),
         },
         "rules": [
@@ -169,12 +171,14 @@ def build_evidence(
             "Never hardcode a seed table or specific episode action list. Generalize across unseen seeds.",
             "Do not weaken tests to make them pass. Platform runs immutable contract checks in addition to repo tests.",
             "Prefer one falsifiable structural hypothesis per iteration, and add a regression test for the failure you target.",
+            "memory.md is part of the Heuristic System: maintain cross-round facts, proven mechanisms and falsified hypotheses there (and compress stale notes).",
+            "If you need environment measurements before editing policy code, set change_type='probe' and write a measurement script tests/probe_<name>.py (it runs inside the sandbox; set HLPROBE_ENV_STEPS=<steps> and print concise findings).",
             "Do not repeat an entry from dead_ends_do_not_repeat with the same root hypothesis and signature.",
         ],
         "proposal_schema": {
             "diagnosis": "What specifically failed, citing evidence numbers or failure classes",
             "hypothesis": "One falsifiable mechanism that explains why the edit improves generalization",
-            "change_type": "structural | scalar | refactor",
+            "change_type": "structural | scalar | refactor | probe",
             "signature": "short_snake_case_id_for_dedup",
             "changed_files": ["list of relative paths actually edited"],
             "expected_metric": "Which dev metric should move and roughly by how much",
@@ -212,3 +216,25 @@ def write_evidence(evidence: dict[str, Any], run_dir: str | Path) -> tuple[Path,
     md_path = run_dir / "evidence.md"
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return json_path, md_path
+
+
+def _read_hs_memory(repo_path: Path) -> str:
+    p = Path(repo_path) / "memory.md"
+    if not p.exists():
+        return "(HS memory.md 尚未创建；建议创建它来维护跨轮显式记忆)"
+    text = p.read_text(encoding="utf-8")
+    return text if len(text) <= 6000 else text[:2000] + "\n...[memory 超长已截断，请本轮压缩精简]...\n" + text[-3900:]
+
+
+def _combined_memory(repo_path: Path, probe_history: list[dict]) -> str:
+    base = _read_hs_memory(repo_path)
+    latest_probe_mem = ""
+    for item in reversed(probe_history or []):
+        if item.get("memory_after_probe"):
+            latest_probe_mem = item["memory_after_probe"]
+            break
+    if latest_probe_mem and latest_probe_mem.strip() != base.strip():
+        combined = latest_probe_mem
+    else:
+        combined = base
+    return combined if len(combined) <= 6000 else combined[:2000] + "\n...[memory 超长已截断，请压缩]...\n" + combined[-3900:]

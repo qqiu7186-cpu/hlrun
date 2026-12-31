@@ -25,13 +25,39 @@
 | **新旧版本逐种子与代码 Diff 对比** | **同一 seed 双版本并排同步回放** |
 | ![版本对比](docs/screenshots/06-compare.png) | ![并排回放](docs/screenshots/08-replay-compare.png) |
 
+> **真实 HL 实验实录（非硬编码剧本）**：[`docs/REAL_HL_EXPERIMENT.md`](docs/REAL_HL_EXPERIMENT.md) —— 由独立的真实 LLM Coding Agent 会话通过 `session` 桥接连续迭代 Breakout：自主发现轨迹预测与破循环击球，后又自行用 BFS 证明部分种子首球物理极限并主动选择 `refactor` 压缩代码复杂度；全新 50 个未见种子通关率从 **8% 提升到 84%**、超时率 **36% → 0%**。
+
 **[English quick summary](#english-quick-start)** ｜ [原型源码级调研](docs/PROTOTYPES.md) ｜ [架构与契约](docs/ARCHITECTURE.md) ｜ [安全模型](docs/SECURITY.md) ｜ [Agent 接入指南](docs/AGENT_INTEGRATION.md) ｜ [路线图](docs/ROADMAP.md)
 
 ---
 
 ## 它是什么，又不是什么
 
-HLRun 面向**启发式学习（Heuristic Learning, HL）**：不训练神经网络权重，而是让 Coding Agent 反复执行一个工程闭环：
+> **概念出处**：Heuristic Learning（HL）是 **翁家翌（Jiayi Weng / [Trinkle23897](https://github.com/Trinkle23897)）** 在 **[《Learning Beyond Gradients》](https://trinkle23897.github.io/learning-beyond-gradients/)**（2026-05，官方仓库 [`learning-beyond-gradients`](https://github.com/Trinkle23897/learning-beyond-gradients)）中正式提出的概念，续篇为 **[《Beating Neural Nets with Code》](https://trinkle23897.github.io/beating-neural-nets/)**。
+
+他在原文中的定义（直引）：
+
+> - HL 的主体由程序代码构成；
+> - 它和今天常见的 Deep RL 实践共享状态、动作、反馈、更新的闭环；但更新对象从神经网络参数换成了软件结构；
+> - 它的反馈由 coding agent 消化，可以来自环境 reward、testcase、日志、视频、回放、人类反馈；
+> - 它的更新不走反向传播；coding agent 直接修改 policy、状态检测器、测试、配置或者 **memory**；
+> - HL 是学习和更新的过程；被 HL 长期维护的对象称之为 **Heuristic System（HS）**；
+> - HS 超过一个孤立的 `policy.py`：它至少包含程序策略、状态表示、反馈入口、实验记录、回放或测试、**memory**，以及由 coding agent 执行的更新机制。
+
+**一句话区分清楚**：
+- **HL 不是神经网络训练**（不跑反向传播、不更新权重，PPO/SAC 那套不在本平台的“学习”定义里）；
+- **HL 也不是单纯的超参数数值搜索**（只靠随机搜索/网格搜索调几个常数而不让 coding agent 读证据改结构，并不是 HL）；
+- **HL 的更新主体是真实的 LLM Coding Agent**：由它阅读测试失败、日志、回放、轨迹等反馈，自主决定先 `probe` 探测环境还是修改策略代码/状态检测器/规则/控制器/测试/`memory.md`，平台负责沙盒执行、门禁准入与版本谱系。
+
+为了严格对齐这一概念，HLRun 的 Agent 模式分为三类，**请勿混用概念**：
+
+| Agent 模式 | 用途与性质 | 对应命令 |
+|---|---|---|
+| **`session`（外部 Coding Agent 会话桥）** | **最贴近翁家翌 LBG 原始运行方式**。平台给外部 LLM Coding Agent 会话下发独立工作目录 + `TASK.md` + `evidence.json`，外部会话自己读证据、写探针或改策略代码与 `memory.md` 后写 `proposal.json`；平台接手沙盒测试、评分、隐藏 holdout 门禁与 Git 版本管理 | `hlrun agent improve latest --agent session --session-dir ./bridge --max-iterations 6`（另开终端或会话里运行任意 Coding Agent 处理 `./bridge/round_*` 目录，或用你自己编排的 Agent 脚本处理） |
+| **`command`（无头 Coding Agent CLI）** | 平台通过 stdin 给外部 Coding Agent CLI（如 `claude -p`、`codex exec -`）喂压缩证据 prompt，Agent 在隔离 worktree 直接改文件并返回结构化提案。更新主体同样是真实 Coding Agent | `hlrun agent improve latest --command "claude -p" --max-iterations 5` |
+| **`demo`（离线流水线自检夹具）** | **预设代码片段的自动播放脚本（smoke fixture）**，用来在没有 LLM API Key 时零成本检验“沙盒→单测/契约审计→dev/留出评分→门禁晋升或回滚→复杂度简化→账本与回放”整条流水线本身是否工作正常。**它的剧本和参数是预先写死的，不代表真实的 HL 学习过程**。 | `hlrun agent improve latest --agent demo` |
+
+Heuristic Learning 不是把参数拿去训练，而是让 Coding Agent 反复执行一个工程闭环：
 
 ```text
 运行策略 → 收集指标/日志/回放 → 定位主要失败模式 → 提出可证伪假设并修改代码与回归测试
@@ -44,10 +70,11 @@ HLRun 面向**启发式学习（Heuristic Learning, HL）**：不训练神经网
 ```text
 policy/
 ├── policy.py            # 入口：create_policy(config) -> .act(observation)
-├── state_detector.py    # 观测 -> 结构化状态特征
-├── controller.py        # 控制律、运动学预测、模式切换
+├── state_detector.py    # 显式状态表示与检测器（观测 -> 结构化状态、缓存）
+├── controller.py        # 规则、状态机、预测规划与控制逻辑
 ├── config.yaml          # 阈值与增益参数（扁平 YAML 子集，零依赖解析）
-└── tests/               # 随策略一起演进的回归测试（平台另跑不可变契约测试）
+├── memory.md            # HS 跨轮显式记忆：事实、已验证机制、已证伪假设（由 Agent 维护与压缩）
+└── tests/               # test_*.py 回归测试 + probe_*.py 沙盒探针脚本（平台另跑不可变契约测试）
 ```
 
 ### 为什么不直接用现成的 AutoEvolve / 进化框架？
@@ -116,7 +143,7 @@ hlrun agent improve latest --max-iterations 5
 
 在 Web 控制台「新建实验任务」里点击 **「3D 四足具身（MuJoCo Ant）」** 即可直接创建并离线进化。若要在 Docker 强隔离沙盒中跑 3D，可用 `docker/Dockerfile.mujoco` 构建一个预装 mujoco/numpy 的镜像，并在新建实验时指定该镜像名。
 
-### 3D 具身进化的实测结果（MuJoCo 4.2 真实物理，非预设值）
+### 3D 自检夹具（AntDemoAgent）的流水线验证结果（MuJoCo 4.2 真实物理评分，验证沙盒与跨解释器执行）
 
 | 阶段 | 策略变化（代码与参数） | Dev 均分 | Dev 成功 / 摔倒 | 隐藏域偏移 Holdout 均分 | Holdout 成功率 |
 |---|---|---:|---|---:|---:|
@@ -136,6 +163,14 @@ hlrun agent improve latest --max-iterations 5
   2. **动作平滑与能耗惩罚**（限制关节力矩变化率 slew rate，惩罚瞬时冲击，避免控制器输出高频抖动指令）；
   3. 高维灵巧手操作若纯手写 `if-else` 收敛太慢，建议采用**混合路线**：让 Coding Agent 进化控制结构与状态机，同时把相位系数/刚度/落点参数交给小规模 CMA-ES 或局部网格搜索（LBG 的标量调参 `search.py` 与纯代码结构改进分离的思路正好对应这一点）；
   4. 大吞吐并行 rollout 若上 MuJoCo GPU 批量仿真或 EnvPool，可直接在 `Environment` 接口下实现向量化后端（当前 Ant 单进程 CPU 子进程隔离已经足够秒级迭代）。
+
+### 控制台界面规范（浅色专业仪表盘）
+
+界面按用户提供的 FinTrack / 后台仪表盘“去 AI 味”规范与 `no-slop-ui` 规则统一为浅色设计系统：
+- **两层底色**：页面与侧边栏极浅灰 `#f8f9fa`，内容卡片纯白 `#ffffff`；唯一品牌色钴蓝 `#0066cc`（无紫、无紫蓝渐变、无毛玻璃、无装饰渐变）。
+- **网格与形状**：侧边栏固定 `248px` 直角、卡片统一 `8px` 圆角、按钮/输入框 `6px`、标签为 `4px` 小圆角低饱和状态色（无满屏胶囊徽章）；卡片阴影不超过 `0 2px 8px rgba(0,0,0,0.06)`。
+- **去模板化布局**：内部控制台不放营销 Hero 横幅和眉标，采用“标题 + 面包屑 + Export/Share”的任务型顶栏；核心指标合并为一条分隔指标条（主数字加重，差值小标签紧贴数值）；实验总览采用可搜索筛选的明细表格而非卡片墙；Diff、日志与代码查看器统一为 GitHub Light 配色；回放画布也采用浅色底。
+- **可访问性与自测**：全部 7 个主要路由已通过 `impeccable` 63 条规则的确定性扫描（0 findings，包含对比度 ≥ 4.5:1、字号、标题层级与无嵌套卡片检查）。
 
 ---
 
@@ -194,7 +229,7 @@ hlrun agent improve latest --max-iterations 5
 hlrun compare v1 v2
 ```
 
-### 我们实测到的真实结果（非硬编码）
+### 离线自检夹具（DemoAgent）的流水线验证结果（预设代码片段，用于检验平台门禁本身）
 
 内置物理环境和 DemoAgent 在本机（Python 3.14，10 个 dev 种子、10 个独立留出种子）跑出的真实轨迹如下：
 

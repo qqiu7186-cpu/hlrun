@@ -729,8 +729,8 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
 
     def _validate_improve_params(self, body: dict[str, Any]) -> dict[str, Any]:
         agent_kind = body.get("agent", "demo")
-        if agent_kind not in ("demo", "command"):
-            raise ValueError("agent must be 'demo' or 'command'")
+        if agent_kind not in ("demo", "command", "session"):
+            raise ValueError("agent must be 'demo', 'command' or 'session'")
         command = str(body.get("command") or "").strip()
         if agent_kind == "command" and not command:
             raise ValueError("command agent requires a non-empty --command command string")
@@ -748,6 +748,7 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("sandbox must be local or docker")
         return {
             "agent": agent_kind,
+            "session_dir": body.get("session_dir"),
             "command": command,
             "agent_timeout_sec": float(body.get("agent_timeout_sec", 900.0)),
             "max_iterations": max_iterations,

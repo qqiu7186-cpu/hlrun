@@ -24,7 +24,7 @@ export function NewExperimentPage() {
   const [image, setImage] = useState('python:3.12-slim');
   const [maxWorkers, setMaxWorkers] = useState(4);
 
-  const [agent, setAgent] = useState<'demo' | 'command'>('demo');
+  const [agent, setAgent] = useState<'demo' | 'command' | 'session'>('demo');
   const [command, setCommand] = useState('claude -p --output-format json --permission-mode acceptEdits');
   const [maxIterations, setMaxIterations] = useState(3);
   const [branches, setBranches] = useState(1);
@@ -74,8 +74,9 @@ export function NewExperimentPage() {
     return () => clearInterval(t);
   }, [submittedJobId, autoJump]);
 
-  const applyPreset = (kind: 'demo' | 'claude' | 'codex' | 'local') => {
+  const applyPreset = (kind: 'demo' | 'claude' | 'codex' | 'local' | 'session') => {
     if (kind === 'demo') { setAgent('demo'); return; }
+    if (kind === 'session') { setAgent('session'); return; }
     setAgent('command');
     if (kind === 'claude') setCommand('claude -p --output-format json --permission-mode acceptEdits');
     if (kind === 'codex') setCommand('codex exec -');
@@ -153,7 +154,7 @@ export function NewExperimentPage() {
 
       <div className="form-grid">
         <div className="panel">
-          <h3 className="panel-title">1. 环境与初始策略</h3>
+          <h2 className="panel-title">1. 环境与初始策略</h2>
           <div className="seg-group mb-md" style={{ width: '100%' }}>
             <button className={`seg-btn ${env === 'breakout' ? 'active' : ''}`} onClick={() => selectEnv('breakout')}>2D 打砖块（Breakout）</button>
             <button className={`seg-btn ${env === 'ant' ? 'active' : ''}`} onClick={() => selectEnv('ant')}>3D 四足具身（MuJoCo Ant）</button>
@@ -216,18 +217,18 @@ export function NewExperimentPage() {
         </div>
 
         <div className="panel">
-          <h3 className="panel-title">2. 种子划分、门禁阈值与预算</h3>
+          <h2 className="panel-title">2. 种子划分、门禁阈值与预算</h2>
           <div className="three-col-form">
             <div className="form-row">
-              <label>Dev 开发种子（Agent 可见）</label>
+              <label title="开发集种子（Agent 可见）">Dev 开发种子</label>
               <input value={seeds} onChange={(e) => setSeeds(e.target.value)} />
             </div>
             <div className="form-row">
-              <label>Holdout 隐藏种子（晋升门禁）</label>
+              <label title="隐藏留出种子，仅平台晋升门禁用">Holdout 留出种子</label>
               <input value={holdoutSeeds} onChange={(e) => setHoldoutSeeds(e.target.value)} disabled={disableHoldout} />
             </div>
             <div className="form-row">
-              <label>Audit 审计种子（封存备用）</label>
+              <label title="审计种子（封存备用）">Audit 审计种子</label>
               <input value={auditSeeds} onChange={(e) => setAuditSeeds(e.target.value)} disabled={disableHoldout} />
             </div>
           </div>
@@ -252,8 +253,8 @@ export function NewExperimentPage() {
             <div className="form-row">
               <label>沙盒后端</label>
               <select value={sandbox} onChange={(e) => setSandbox(e.target.value as any)}>
-                <option value="local">local（本地子进程，开箱即跑）</option>
-                <option value="docker">docker（断网/只读/cgroup 强隔离）</option>
+                <option value="local">本地沙盒 (local)</option>
+                <option value="docker">Docker 隔离 (docker)</option>
               </select>
             </div>
             <div className="form-row">
@@ -279,14 +280,19 @@ export function NewExperimentPage() {
       </div>
 
       <div className="panel mt-md">
-        <h3 className="panel-title">3. Coding Agent 与多分支进化设置</h3>
+        <h2 className="panel-title">3. Coding Agent 与多分支进化设置</h2>
         <div className="flex-wrap gap-xs mb-md">
-          <button className={`btn btn-sm ${agent === 'demo' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('demo')}>内置离线 DemoAgent（无需 Key）</button>
+          <button className={`btn btn-sm ${agent === 'session' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('session')}>外部 Coding Agent 会话桥（推荐 HL）</button>
+                    <button className={`btn btn-sm ${agent === 'demo' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('demo')}>内置自检 Agent（预设剧本）</button>
           <button className={`btn btn-sm ${command.startsWith('claude') ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('claude')}>Claude Code</button>
           <button className={`btn btn-sm ${command.startsWith('codex') ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('codex')}>Codex CLI</button>
           <button className={`btn btn-sm ${command.includes('custom_agent') ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('local')}>示例外部脚本</button>
         </div>
-        {agent === 'demo' ? (
+        {agent === 'session' ? (
+          <div className="info-box text-sm mb-md">
+            真 Heuristic Learning 模式：平台为每轮生成独立策略工作树与证据包（写入 <code>~/.hlrun/hl_sessions/</code> 下对应桥接目录的 <code>TASK.md</code> 和 <code>evidence.json</code>），随后等待外部 Coding Agent 会话改代码并写入 <code>proposal.json</code> 与 <code>DONE</code>，平台自动跑沙盒测试、门禁和版本提交或回滚。适合接入你已有的 Codex / Claude / 自研 Agent 会话。
+          </div>
+        ) : agent === 'demo' ? (
           <div className="info-box text-sm mb-md">
             DemoAgent 会依次演示：① 提出墙面反射落点混合预测（通常显著提升并晋升 v2）→ ② 提出过拟合侧偏方案（被门禁拒绝并回滚）→ ③ 行为保持重构（复杂度降低后晋升 v3）→ 报告收敛。全程无需 LLM API。
           </div>

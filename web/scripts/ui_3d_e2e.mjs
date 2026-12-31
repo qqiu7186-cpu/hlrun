@@ -104,7 +104,7 @@ try {
   }
   assert(done && done.status === 'succeeded', `web-ant-3d job status=${done?.status} err=${done?.error}`);
   assert(done.result?.champion_version === 'v3', `expected v3 champion, got ${done.result?.champion_version}`);
-  await page.waitForFunction(() => document.body.innerText.includes('Champion v3'), { timeout: 20000 });
+  await page.waitForFunction(() => (document.querySelector('.champion-inline')?.textContent || '').includes('v3'), null, { timeout: 20000 });
   console.log(`✓ Created ant experiment via web UI and evolved to v3 in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
 
   assert(errors.length === 0, `JS errors: ${errors.join(' | ')}`);
