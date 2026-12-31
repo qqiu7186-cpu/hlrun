@@ -8,7 +8,7 @@
 
 然后在 `hlrun` 中用 `file.py:ClassName` 直接指定即可：
   hlrun experiment create \
-    --env /Users/qyz/xysxx/examples/custom_env_plugin.py:InventoryReplenishmentEnv \
+    --env examples/custom_env_plugin.py:InventoryReplenishmentEnv \
     --policy src/hlrun/templates/dispatch_policy \
     --seeds 1..10 --constraints '{"kpi_fill_rate": ">=0.7"}'
 （默认策略模板使用 observation['actions'] 的动作索引接口，因此无需改模板也能直接开局！）

@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hlrun"
 version = "0.1.0"
-description = "Open-source sandbox where coding agents evolve pure-Python heuristic policies via isolated, reproducible experiments"
+description = "Domain-agnostic Heuristic Learning training platform: evolve code policies (Heuristic Systems) with coding agents across Gymnasium and custom environments"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [{ name = "HLRun Contributors" }]
-keywords = ["heuristic-learning", "coding-agent", "program-evolution", "sandbox", "reinforcement-learning", "breakout"]
+keywords = ["heuristic-learning", "coding-agent", "program-evolution", "gymnasium", "agent-training", "sandbox"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
@@ -23,9 +23,16 @@ classifiers = [
 ]
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/qqiu7186-cpu/hlrun"
+Repository = "https://github.com/qqiu7186-cpu/hlrun"
+Issues = "https://github.com/qqiu7186-cpu/hlrun/issues"
+Documentation = "https://github.com/qqiu7186-cpu/hlrun/tree/main/docs"
+
 [project.optional-dependencies]
 dev = []
 mujoco = ["mujoco>=3.2", "numpy>=1.26"]
+gym = ["gymnasium>=0.29"]
 
 [project.scripts]
 hlrun = "hlrun.cli:main"

@@ -41,9 +41,9 @@ jobs:
       - name: Offline CLI smoke demo and Web server static/API check
         run: |
           hlrun doctor
-          hlrun experiment create --seeds 1..10 --name ci-demo --root /tmp/hlrun-ci
-          hlrun agent improve latest --max-iterations 3 --root /tmp/hlrun-ci
-          hlrun compare v1 v2 --root /tmp/hlrun-ci --experiment ci-demo
+          hlrun --root /tmp/hlrun-ci experiment create --seeds 1..10 --name ci-demo
+          hlrun --root /tmp/hlrun-ci agent improve latest --max-iterations 3
+          hlrun --root /tmp/hlrun-ci compare v1 v2 -e ci-demo
 
   mujoco-ant-3d:
     runs-on: ubuntu-latest
@@ -65,3 +65,24 @@ jobs:
         run: |
           export HLRUN_MUJOCO_PYTHON="$PWD/.venv-3d/bin/python"
           python -m unittest discover -s tests -p 'test_ant_3d.py' -v
+
+  gymnasium-cartpole:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Create isolated Gymnasium interpreter for sandbox workers
+        run: |
+          uv venv --python 3.12 .venv-gym
+          uv pip install --python .venv-gym/bin/python gymnasium
+      - name: Install hlrun into main Python 3.12 test env
+        run: python -m pip install -e .
+      - name: Run universal task_spec and Gymnasium tests
+        run: |
+          export HLRUN_GYM_PYTHON="$PWD/.venv-gym/bin/python"
+          python -m unittest discover -s tests -p 'test_universal_platform.py' -v

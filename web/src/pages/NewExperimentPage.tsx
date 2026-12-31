@@ -16,7 +16,7 @@ export function NewExperimentPage() {
   const [fitnessMetric, setFitnessMetric] = useState('score_mean');
   const [successMinReturn, setSuccessMinReturn] = useState(475);
   const [minImprovementPct, setMinImprovementPct] = useState(0.5);
-  const [customEnvSpec, setCustomEnvSpec] = useState('/Users/qyz/xysxx/examples/custom_env_plugin.py:InventoryReplenishmentEnv');
+  const [customEnvSpec, setCustomEnvSpec] = useState('examples/custom_env_plugin.py:InventoryReplenishmentEnv');
   const [constraintsText, setConstraintsText] = useState('{"kpi_on_time_rate": ">=0.35", "illegal_actions": "<=0"}');
   const [name, setName] = useState('');
   const [seeds, setSeeds] = useState('1..10');
@@ -238,7 +238,7 @@ export function NewExperimentPage() {
           </div>
           {env === 'custom' && (
             <div className="form-row mb-sm">
-              <label>自定义环境 Python 文件与类名（格式：绝对路径/模块.py:类名，须继承 hlrun.envs.Environment）</label>
+              <label>自定义环境 Python 文件与类名（格式：模块路径.py:类名，支持仓库相对路径或绝对路径，须继承 hlrun.envs.Environment）</label>
               <input className="mono text-xs" value={customEnvSpec} onChange={(e) => setCustomEnvSpec(e.target.value)} />
               <span className="muted text-xs">下方策略模板使用 `observation['actions']` 候选动作索引接口，默认模板即可直接对接自定义环境。示例插件路径已预填。</span>
             </div>
@@ -341,8 +341,8 @@ export function NewExperimentPage() {
               <div className="form-row">
                 <label>优化方向</label>
                 <select value={direction} onChange={(e) => setDirection(e.target.value as 'maximize' | 'minimize')}>
-                  <option value="maximize">最大化指标（maximize）</option>
-                  <option value="minimize">最小化成本/误差（minimize）</option>
+                  <option value="maximize">最大化 (maximize)</option>
+                  <option value="minimize">最小化 (minimize)</option>
                 </select>
               </div>
               <div className="form-row">
@@ -492,7 +492,8 @@ export function NewExperimentPage() {
             <select value={parentStrategy} onChange={(e) => setParentStrategy(e.target.value)}>
               <option value="best">best（当前 champion）</option>
               <option value="score_child_prop">score_child_prop（分数×子代惩罚）</option>
-              <option value="random">random</option>
+              <option value="tournament">tournament（锦标赛抽样）</option>
+                        <option value="random">random</option>
             </select>
           </div>
           <div className="form-row">

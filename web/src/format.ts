@@ -113,3 +113,12 @@ export function reasonColorClass(r?: string | null): string {
   if (r === 'cleared') return 'text-green';
   return '';
 }
+
+export function envLabel(env: string): string {
+  if (env === 'breakout') return '2D 打砖块 (Breakout)';
+  if (env === 'ant' || env === 'mujoco_ant') return '3D 四足 (MuJoCo Ant)';
+  if (env === 'dispatch') return '工业排产 (dispatch)';
+  if (env.startsWith('gym:')) return `Gymnasium · ${env.slice(4)}`;
+  if (env.includes(':')) return `自定义插件 · ${env.split(':').pop()}`;
+  return env;
+}

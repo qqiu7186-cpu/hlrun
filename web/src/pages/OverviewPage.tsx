@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiGet } from '../api';
 import { OverviewData } from '../types';
-import { fmt, fmtCompact, fmtSigned, statusBadge } from '../format';
+import { fmt, fmtCompact, fmtSigned, statusBadge, envLabel } from '../format';
 import { navigate } from '../router';
 import { useStore } from '../store';
 import { JobProgressCard } from '../components/JobPanel';
@@ -12,7 +12,7 @@ export function OverviewPage() {
   const [data, setData] = useState<OverviewData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [envFilter, setEnvFilter] = useState<'all' | 'breakout' | 'ant'>('all');
+  const [envFilter, setEnvFilter] = useState<string>('all');
 
   useEffect(() => {
     let alive = true;
@@ -33,7 +33,7 @@ export function OverviewPage() {
   const filtered = useMemo(() => {
     const list = data?.experiments || [];
     return list.filter((e) => {
-      if (envFilter !== 'all' && e.environment !== envFilter) return false;
+      if (envFilter !== 'all' && (envFilter === 'gym' ? !e.environment.startsWith('gym:') : e.environment !== envFilter)) return false;
       if (query.trim() && !e.experiment_id.toLowerCase().includes(query.trim().toLowerCase())) return false;
       return true;
     });
@@ -113,6 +113,8 @@ export function OverviewPage() {
           <div className="flex-center gap-sm wrap">
             <div className="seg-group">
               <button className={`seg-btn ${envFilter === 'all' ? 'active' : ''}`} onClick={() => setEnvFilter('all')}>全部环境</button>
+              <button className={`seg-btn ${envFilter === 'gym' ? 'active' : ''}`} onClick={() => setEnvFilter('gym')}>Gymnasium</button>
+              <button className={`seg-btn ${envFilter === 'dispatch' ? 'active' : ''}`} onClick={() => setEnvFilter('dispatch')}>工业排产</button>
               <button className={`seg-btn ${envFilter === 'breakout' ? 'active' : ''}`} onClick={() => setEnvFilter('breakout')}>2D 打砖块</button>
               <button className={`seg-btn ${envFilter === 'ant' ? 'active' : ''}`} onClick={() => setEnvFilter('ant')}>3D 四足</button>
             </div>
@@ -151,7 +153,7 @@ export function OverviewPage() {
                         <div className="cell-sub">创建于 {(e.created_at || '').replace('T', ' ').slice(0, 16)}</div>
                       </td>
                       <td>
-                        <div className="text-ink">{e.environment === 'ant' ? '3D 四足 (MuJoCo Ant)' : '2D 打砖块'}</div>
+                        <div className="text-ink">{envLabel(e.environment)}</div>
                         <div className="cell-sub">{e.sandbox_backend} 沙盒</div>
                       </td>
                       <td><span className="mono font-semibold text-ink">{e.champion_version}</span></td>
