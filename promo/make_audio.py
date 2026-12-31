@@ -65,10 +65,20 @@ for s in tl["scenes"]:
     de = min(N, int((s["vo_start"] + len(v) / SR + 0.45) * SR))
     is_vo[ds:de] = 1.0
 
-# Normalize voice RMS gently
-vmax = np.max(np.abs(voice))
-if vmax > 0:
-    voice *= min(1.6, 0.88 / vmax)
+# Broadcast-style RMS loudness normalization per VO clip so every sentence sits at consistent loudness
+target_rms = 0.135  # ~ -17.4 dBFS speech RMS
+for s in tl["scenes"]:
+    st = int(round(s["vo_start"] * SR))
+    en = min(N, st + int(s["dur"] * SR))
+    seg = voice[st:en]
+    r = float(np.sqrt(np.mean(seg * seg))) if len(seg) else 0.0
+    if r > 1e-4:
+        gain = target_rms / r
+        # Prevent transient peaks from clipping after gain
+        pmax = float(np.max(np.abs(seg)))
+        if pmax * gain > 0.93:
+            gain = 0.93 / max(pmax, 1e-6)
+        voice[st:en] = seg * gain
 
 # ---- Background music: 110 BPM warm Rhodes-style pad + gentle pluck arpeggio + soft pulse ----
 bpm = 110.0

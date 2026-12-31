@@ -1,9 +1,9 @@
 # HLRun 宣传片：分镜脚本、旁白全文与发布配文
 
 ## 成片规格
-- **文件**：`promo/hlrun_promo.mp4`
-- **时长 / 画面**：72.47 秒 · 1920×1080（Full HD） · 30fps · H.264 High Profile（yuv420p，faststart 流式播放优化）
-- **音频**：AAC-LC 立体声 44.1kHz · 中文女声旁白（`Tingting`）+ 合成背景音乐与转场提示音 · 旁白时自动压低背景音乐（侧链闪避混音）
+- **文件**：`promo/hlrun_promo.mp4`（另有纯人声旁白试听音频 `promo/hlrun_voiceover.mp3`）
+- **时长 / 画面**：76.48 秒 · 1920×1080（Full HD） · 30fps · H.264 High Profile（yuv420p，faststart 流式播放优化）
+- **音频**：AAC-LC 立体声 44.1kHz · 微软神经男声旁白（`zh-CN-YunxiNeural` 云希，语速 +8%，按语音 RMS 响度归一化）+ 合成背景音乐与转场提示音 · 旁白时自动压低背景音乐（侧链闪避混音）
 - **视觉风格**：沿用 HLRun 控制台浅色专业仪表盘设计系统（`#f8f9fa` 底、`#ffffff` 卡片、`#0066cc` 品牌蓝、清晰排版、真实截图与真实物理轨迹数据驱动）
 - **封面图**：`promo/hlrun_cover.png`（1920×1080）
 - **视频附带的下载/观看地址**：<https://github.com/qqiu7186-cpu/hlrun/releases/download/v0.1.0/hlrun_promo.mp4>

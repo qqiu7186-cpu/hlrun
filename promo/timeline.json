@@ -2,70 +2,70 @@
   "fps": 30,
   "width": 1920,
   "height": 1080,
-  "duration": 72.467,
+  "duration": 76.479,
   "scenes": [
     {
       "key": "s1",
       "text": "AI 写代码不稀奇，能让它越改越强才是真本事。不训练权重，只进化代码，这就是启发式学习。",
-      "file": "/Users/qyz/xysxx/promo/tts/s1.wav",
-      "dur": 7.78,
-      "vo_start": 0.45,
+      "file": "/Users/qyz/xysxx/promo/tts_neural/s1.wav",
+      "dur": 8.528,
+      "vo_start": 0.55,
       "start": 0.0,
-      "end": 9.13
+      "end": 9.978
     },
     {
       "key": "s2",
       "text": "更新的不是模型参数，而是策略代码、测试和跨轮记忆。Coding Agent 消化证据改代码，平台用沙盒与门禁把关。",
-      "file": "/Users/qyz/xysxx/promo/tts/s2.wav",
-      "dur": 8.608,
-      "vo_start": 9.58,
-      "start": 9.13,
-      "end": 19.087
+      "file": "/Users/qyz/xysxx/promo/tts_neural/s2.wav",
+      "dur": 9.724,
+      "vo_start": 10.528,
+      "start": 9.978,
+      "end": 21.152
     },
     {
       "key": "s3",
       "text": "它是通用训练平台。一份任务配置，就能接入 Gymnasium、自定义业务插件和内置场景。支持最小化成本，也有业务硬约束。",
-      "file": "/Users/qyz/xysxx/promo/tts/s3.wav",
-      "dur": 9.656,
-      "vo_start": 19.537,
-      "start": 19.087,
-      "end": 30.094
+      "file": "/Users/qyz/xysxx/promo/tts_neural/s3.wav",
+      "dur": 10.995,
+      "vo_start": 21.702,
+      "start": 21.152,
+      "end": 33.597
     },
     {
       "key": "s4",
       "text": "真刀真枪跑给你看。在 Gymnasium 倒立摆上，基线十步就倒杆。Agent 第一轮自己写出全状态反馈，直接满分五百分，隐藏留出集也是满分！",
-      "file": "/Users/qyz/xysxx/promo/tts/s4.wav",
-      "dur": 11.091,
-      "vo_start": 30.544,
-      "start": 30.094,
-      "end": 42.535
+      "file": "/Users/qyz/xysxx/promo/tts_neural/s4.wav",
+      "dur": 11.49,
+      "vo_start": 34.147,
+      "start": 33.597,
+      "end": 46.537
     },
     {
       "key": "s5",
       "text": "工业排产五轮演化，全新常规种子准时率接近百分之九十八。在从未见过的旺季种子里，基线准时率不到百分之二十四，它做到百分之九十五点五。",
-      "file": "/Users/qyz/xysxx/promo/tts/s5.wav",
-      "dur": 11.127,
-      "vo_start": 42.985,
-      "start": 42.535,
-      "end": 55.012
+      "file": "/Users/qyz/xysxx/promo/tts_neural/s5.wav",
+      "dur": 11.084,
+      "vo_start": 47.087,
+      "start": 46.537,
+      "end": 59.072
     },
     {
       "key": "s6",
       "text": "它是完整的网页控制台：实时监控、版本对比、三维回放，API 密钥绝不落盘，还能 Docker 一键部署。",
-      "file": "/Users/qyz/xysxx/promo/tts/s6.wav",
-      "dur": 8.762,
-      "vo_start": 55.462,
-      "start": 55.012,
-      "end": 65.124
+      "file": "/Users/qyz/xysxx/promo/tts_neural/s6.wav",
+      "dur": 8.198,
+      "vo_start": 59.622,
+      "start": 59.072,
+      "end": 68.719
     },
     {
       "key": "s7",
       "text": "核心零第三方依赖，Apache 2.0 开源。现在就去 GitHub，让好代码自己长出来。",
-      "file": "/Users/qyz/xysxx/promo/tts/s7.wav",
-      "dur": 5.993,
-      "vo_start": 65.574,
-      "start": 65.124,
-      "end": 72.467
+      "file": "/Users/qyz/xysxx/promo/tts_neural/s7.wav",
+      "dur": 6.309,
+      "vo_start": 69.269,
+      "start": 68.719,
+      "end": 76.479
     }
   ]
 }
