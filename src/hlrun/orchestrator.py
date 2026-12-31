@@ -1,0 +1,951 @@
+"""Experiment lifecycle orchestration: create, evaluate, evolve, branch, rollback."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import random
+import re
+import shutil
+import statistics
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from .agent import AgentClient, CommandAgentClient, DemoAgent, NoMoreProposals
+from .complexity import analyze_policy
+from .evaluation import compare_metrics, evaluate_policy
+from .evidence import build_evidence, write_evidence
+from .ledger import Ledger
+from .sandbox import SRC_ROOT, CommandOutcome, SandboxConfig, SandboxExecutor
+from .versioning import PolicyRepo
+
+DEFAULT_DEV_SEEDS = list(range(1, 11))
+DEFAULT_HOLDOUT_SEEDS = list(range(1000, 1010))
+DEFAULT_AUDIT_SEEDS = list(range(2000, 2010))
+HIGHER_IS_BETTER_KEYS = ("score_mean", "score_std", "score_worst", "success_rate", "timeout_rate")
+
+
+def parse_seeds(text: str | list[int] | None, default: list[int]) -> list[int]:
+    if text is None:
+        return list(default)
+    if isinstance(text, list):
+        return [int(s) for s in text]
+    result: list[int] = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if ".." in part:
+            a, b = part.split("..", 1)
+            result.extend(range(int(a), int(b) + 1))
+        else:
+            result.append(int(part))
+    if not result:
+        raise ValueError("Seed list must contain at least one integer")
+    if len(set(result)) != len(result):
+        raise ValueError(f"Seed list contains duplicates: {result}")
+    return result
+
+
+def platform_fingerprint() -> str:
+    names = ["envs/base.py", "envs/breakout.py", "evaluation.py", "contract_checks.py", "worker.py"]
+    h = hashlib.sha256()
+    for rel in names:
+        p = SRC_ROOT / "hlrun" / rel
+        h.update(rel.encode("utf-8") + b"\0" + (p.read_bytes() if p.exists() else b"missing") + b"\0")
+    return h.hexdigest()[:16]
+
+
+def _tail(text: str, limit: int = 1800) -> str:
+    return text if len(text) <= limit else f"{text[:400]}\n...[trimmed]...\n{text[-(limit - 400):]}"
+
+
+def _read_tail(path_str: str, limit: int = 1800) -> str:
+    p = Path(path_str) if path_str else None
+    if p and p.exists() and p.is_file() and not p.is_symlink():
+        return _tail(p.read_text(encoding="utf-8", errors="replace"), limit)
+    return ""
+
+
+def run_tests_gate(sandbox: SandboxExecutor, snapshot: Path, work_dir: Path) -> tuple[bool, str]:
+    unit = sandbox.run_policy_tests(snapshot, work_dir)
+    contract = sandbox.run_contract_checks(snapshot, work_dir)
+    passed = (
+        unit.returncode == 0 and not unit.timed_out
+        and contract.returncode == 0 and not contract.timed_out
+    )
+    if passed:
+        return True, "unit and contract tests passed"
+    feedback = (
+        f"unit tests rc={unit.returncode} timed_out={unit.timed_out}:\n"
+        + _read_tail(unit.stderr_path, 1200)
+        + "\n"
+        + _read_tail(unit.stdout_path, 800)
+        + f"\ncontract checks rc={contract.returncode} timed_out={contract.timed_out}:\n"
+        + _read_tail(contract.stderr_path, 1200)
+    )
+    return False, _tail(feedback, 3200)
+
+
+def _diff_identifier(worktree: Path, repo: PolicyRepo) -> str:
+    diff = subprocess.run(["git", "diff", "HEAD"], cwd=str(worktree), capture_output=True, text=True).stdout
+    status = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"], cwd=str(worktree), capture_output=True, text=True).stdout
+    h = hashlib.sha256(diff.encode("utf-8"))
+    for rel in sorted(status.splitlines()):
+        p = worktree / rel
+        if p.is_file() and not p.is_symlink():
+            h.update(rel.encode("utf-8") + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
+
+
+def _safe_copy_worktree_files(src_root: Path, dst_root: Path, files: list[str]) -> None:
+    for rel in files:
+        src = src_root / rel
+        dst = dst_root / rel
+        if src.is_symlink():
+            raise ValueError(f"Refusing to copy symlink from candidate: {rel}")
+        if src.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+        elif dst.exists():
+            dst.unlink()
+
+
+class ExperimentManager:
+    def __init__(self, root: str | Path = ".hlrun"):
+        self.root = Path(root).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def experiments_root(self) -> Path:
+        p = self.root / "experiments"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def default_template(self) -> Path:
+        return SRC_ROOT / "hlrun" / "templates" / "default_policy"
+
+    def resolve_experiment(self, ref: str | None = "latest") -> Path:
+        ref = ref or "latest"
+        direct = Path(ref).expanduser()
+        if direct.is_dir() and (direct / "ledger.sqlite").exists():
+            return direct.resolve()
+        if ref == "latest":
+            pointer = self.root / "latest"
+            if pointer.exists():
+                target = self.experiments_root / pointer.read_text(encoding="utf-8").strip()
+                if (target / "ledger.sqlite").exists():
+                    return target.resolve()
+            dirs = sorted(
+                (d for d in self.experiments_root.iterdir() if (d / "ledger.sqlite").exists()),
+                key=lambda d: d.stat().st_mtime,
+                reverse=True,
+            )
+            if dirs:
+                return dirs[0].resolve()
+            raise FileNotFoundError(f"No experiments found under {self.experiments_root}")
+        exp_dir = (self.experiments_root / ref).resolve()
+        if (exp_dir / "ledger.sqlite").exists():
+            return exp_dir
+        matches = [d for d in self.experiments_root.iterdir() if d.name.startswith(ref) and (d / "ledger.sqlite").exists()]
+        if len(matches) == 1:
+            return matches[0].resolve()
+        raise FileNotFoundError(f"Experiment {ref!r} not found under {self.experiments_root}")
+
+    def _load_manifest(self, exp_dir: Path) -> dict[str, Any]:
+        return json.loads((exp_dir / "manifest.json").read_text(encoding="utf-8"))
+
+    def _write_manifest(self, exp_dir: Path, manifest: dict[str, Any]) -> None:
+        tmp = exp_dir / "manifest.json.tmp"
+        tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(exp_dir / "manifest.json")
+
+    def _sandbox_config(self, manifest: dict[str, Any], override: SandboxConfig | None = None) -> SandboxConfig:
+        if override is not None:
+            return override
+        return SandboxConfig(**manifest.get("sandbox", {}))
+
+    def create(
+        self,
+        env_name: str = "breakout",
+        policy_dir: str | Path | None = None,
+        seeds: list[int] | None = None,
+        holdout_seeds: list[int] | None = None,
+        audit_seeds: list[int] | None = None,
+        sandbox_config: SandboxConfig | None = None,
+        max_steps: int | None = None,
+        min_mean_delta: float = 2.0,
+        std_penalty: float = 0.0,
+        max_worst_regression: float = 0.0,
+        max_holdout_regression: float = 25.0,
+        check_holdout: bool = True,
+        max_env_steps: int = 10_000_000,
+        max_api_cost_usd: float | None = None,
+        stall_abort_after: int = 4,
+        max_workers: int = 4,
+        experiment_id: str | None = None,
+    ) -> dict[str, Any]:
+        if env_name != "breakout":
+            raise ValueError(f"Built-in environment currently supports 'breakout' (got {env_name!r}). See docs for custom Environment adapters.")
+        from .envs import make_env
+
+        env_kwargs = {"max_steps": max_steps} if max_steps is not None else {}
+        probe_env = make_env(env_name, **env_kwargs)
+        pinned_max_steps = probe_env.max_steps
+        probe_env.close()
+
+        seeds = seeds or list(DEFAULT_DEV_SEEDS)
+        holdout_seeds = holdout_seeds if holdout_seeds is not None else list(DEFAULT_HOLDOUT_SEEDS)
+        audit_seeds = audit_seeds if audit_seeds is not None else list(DEFAULT_AUDIT_SEEDS)
+        overlap = (set(seeds) & set(holdout_seeds)) or (set(seeds) & set(audit_seeds)) or (set(holdout_seeds) & set(audit_seeds))
+        if overlap:
+            raise ValueError(f"dev, holdout and audit seeds must be disjoint; overlap: {sorted(overlap)}")
+
+        exp_id = experiment_id or datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{env_name}"
+        exp_id = re.sub(r"[^A-Za-z0-9_.-]", "-", exp_id)
+        exp_dir = self.experiments_root / exp_id
+        if exp_dir.exists():
+            raise FileExistsError(f"Experiment directory already exists: {exp_dir}")
+        (exp_dir / "runs").mkdir(parents=True)
+
+        template = Path(policy_dir) if policy_dir else self.default_template()
+        repo = PolicyRepo.init_from_template(exp_dir / "policy", template)
+        repo.tag("v1")
+
+        sandbox = sandbox_config or SandboxConfig()
+        manifest = {
+            "experiment_id": exp_id,
+            "environment": env_name,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "seeds": list(seeds),
+            "holdout_seeds": list(holdout_seeds),
+            "audit_seeds": list(audit_seeds),
+            "max_steps": pinned_max_steps,
+            "platform_fingerprint": platform_fingerprint(),
+            "sandbox": sandbox.to_dict(),
+            "thresholds": {
+                "min_mean_delta": min_mean_delta,
+                "std_penalty": std_penalty,
+                "max_worst_regression": max_worst_regression,
+                "max_holdout_regression": max_holdout_regression,
+                "check_holdout": check_holdout,
+                "refactor_tolerance": 1.0,
+            },
+            "budgets": {
+                "max_env_steps": max_env_steps,
+                "max_api_cost_usd": max_api_cost_usd,
+                "stall_abort_after": stall_abort_after,
+            },
+            "max_workers": max_workers,
+            "policy_repo": "policy",
+        }
+        self._write_manifest(exp_dir, manifest)
+        ledger = Ledger(exp_dir)
+        for key in ("environment", "seeds", "holdout_seeds", "audit_seeds", "max_steps", "platform_fingerprint", "thresholds"):
+            ledger.set_meta(key, manifest[key])
+
+        (self.root / "latest").write_text(exp_id, encoding="utf-8")
+        repo._git("branch", "-f", "champion", "HEAD")
+
+        baseline_run_id = ledger.next_run_id()
+        baseline_run_dir = exp_dir / "runs" / baseline_run_id
+        snapshot = repo.export_snapshot(baseline_run_dir / "policy_snapshot", ref="v1")
+        baseline_exp = evaluate_policy(
+            snapshot,
+            seeds,
+            baseline_run_dir,
+            run_id=baseline_run_id,
+            commit=repo.resolve_commit("v1"),
+            env_name=env_name,
+            split="dev",
+            sandbox_config=sandbox,
+            max_workers=max_workers,
+        )
+        complexity = analyze_policy(snapshot)
+        baseline_row = self._row_from_eval(
+            baseline_exp,
+            run_id=baseline_run_id,
+            run_dir=baseline_run_dir,
+            parent_run_id=None,
+            policy_version="v1",
+            change_type="baseline",
+            complexity=complexity,
+            diff_identifier=complexity["source_hash"],
+        )
+        ledger.record_run(baseline_row, decision={"accepted": True, "version_tag": "v1", "commit": baseline_exp["commit"], "reason": "initial baseline"})
+        ledger.set_meta("best_run_id", baseline_run_id)
+        ledger.set_meta("champion_version", "v1")
+
+        if check_holdout and holdout_seeds:
+            self._evaluate_sealed_holdout(ledger, exp_dir, manifest, baseline_run_id, "v1", snapshot, sandbox)
+
+        return {
+            "experiment_id": exp_id,
+            "experiment_dir": str(exp_dir),
+            "baseline_run_id": baseline_run_id,
+            "baseline": {k: baseline_exp[k] for k in ("score_mean", "score_std", "score_worst", "success_rate", "timeout_rate", "failure_reasons", "tests_passed")},
+            "seeds": seeds,
+            "holdout_seeds_configured": len(holdout_seeds),
+            "sandbox_backend": sandbox.backend,
+        }
+
+    def _evaluate_sealed_holdout(
+        self,
+        ledger: Ledger,
+        exp_dir: Path,
+        manifest: dict[str, Any],
+        run_id: str,
+        git_ref: str,
+        snapshot: Path,
+        sandbox: SandboxConfig,
+        split: str = "holdout",
+    ) -> dict[str, Any]:
+        sealed_root = Path(exp_dir) / "sealed_holdout"
+        sealed_root.mkdir(parents=True, exist_ok=True)
+        os.chmod(sealed_root, 0o700)
+        holdout_dir = sealed_root / run_id
+        seeds = manifest["holdout_seeds"] if split == "holdout" else manifest["audit_seeds"]
+        result = evaluate_policy(
+            snapshot,
+            seeds,
+            holdout_dir,
+            run_id=f"{run_id}-{split}",
+            commit=git_ref,
+            env_name=manifest["environment"],
+            split=split,
+            sandbox_config=sandbox,
+            max_workers=manifest.get("max_workers", 4),
+        )
+        result["_experiment_path"] = str(holdout_dir / "experiment.json")
+        ledger.record_holdout(run_id, split, result)
+        os.chmod(holdout_dir / "experiment.json", 0o600)
+        # Also save lightweight metrics inside run summary only via ledger sealed table.
+        return result
+
+    @staticmethod
+    def _row_from_eval(
+        result: dict[str, Any],
+        run_id: str,
+        run_dir: Path,
+        parent_run_id: str | None,
+        policy_version: str,
+        change_type: str,
+        complexity: dict[str, Any] | None,
+        diff_identifier: str | None,
+        proposal: dict[str, Any] | None = None,
+        rejection_reason: str | None = None,
+        status: str = "evaluated",
+        cost_usd: float = 0.0,
+    ) -> dict[str, Any]:
+        return {
+            "run_id": run_id,
+            "parent_run_id": parent_run_id,
+            "policy_version": policy_version,
+            "commit": result.get("commit", "uncommitted"),
+            "diff_identifier": diff_identifier,
+            "change_type": change_type,
+            "status": status,
+            "accepted": False,
+            "split": result.get("split", "dev"),
+            "seeds": result.get("seeds", []),
+            "score_mean": result.get("score_mean"),
+            "score_std": result.get("score_std"),
+            "score_worst": result.get("score_worst"),
+            "score_best": result.get("score_best"),
+            "success_rate": result.get("success_rate"),
+            "timeout_rate": result.get("timeout_rate"),
+            "illegal_actions": result.get("illegal_actions"),
+            "failure_reasons": result.get("failure_reasons", {}),
+            "environment_steps": sum(int(ep.get("steps", 0)) for ep in result.get("episodes", [])),
+            "duration_sec": result.get("duration_sec"),
+            "tests_passed": result.get("tests_passed"),
+            "complexity_score": (complexity or {}).get("complexity_score"),
+            "loc": (complexity or {}).get("loc"),
+            "diagnosis": (proposal or {}).get("diagnosis", ""),
+            "hypothesis": (proposal or {}).get("hypothesis", ""),
+            "change_summary": (proposal or {}).get("expected_metric", ""),
+            "rejection_reason": rejection_reason,
+            "run_dir": str(run_dir),
+            "experiment_json": str(run_dir / "experiment.json"),
+            "proposal": proposal or {},
+            "cost_usd": cost_usd,
+        }
+
+    def run_evaluation(
+        self,
+        exp_ref: str = "latest",
+        ref: str = "latest",
+        split: str = "dev",
+        sandbox_config: SandboxConfig | None = None,
+    ) -> dict[str, Any]:
+        exp_dir = self.resolve_experiment(exp_ref)
+        manifest = self._load_manifest(exp_dir)
+        ledger = Ledger(exp_dir)
+        repo = PolicyRepo(exp_dir / manifest["policy_repo"])
+        sandbox = self._sandbox_config(manifest, sandbox_config)
+        run_id = ledger.next_run_id()
+        run_dir = exp_dir / "runs" / run_id
+        snapshot_dir = run_dir / "policy_snapshot"
+
+        if ref in ("latest", "best", "current"):
+            git_ref = "champion"
+        else:
+            matched = ledger.resolve_run(ref)
+            git_ref = matched["git_commit"] if matched and matched.get("git_commit") else ref
+        commit = repo.resolve_commit(git_ref)
+        repo.export_snapshot(snapshot_dir, ref=commit)
+        complexity = analyze_policy(snapshot_dir)
+
+        if split in ("holdout", "audit"):
+            result = evaluate_policy(
+                snapshot_dir, manifest["holdout_seeds"] if split == "holdout" else manifest["audit_seeds"],
+                exp_dir / "sealed_holdout" / run_id, run_id=f"{run_id}-{split}", commit=commit,
+                env_name=manifest["environment"], split=split, sandbox_config=sandbox,
+                max_workers=manifest.get("max_workers", 4),
+            )
+            result["_experiment_path"] = str(exp_dir / "sealed_holdout" / run_id / "experiment.json")
+            ledger.record_holdout(run_id, split, result)
+            return result
+
+        eval_seeds = manifest["seeds"] if split == "dev" else manifest["seeds"][:3]
+        result = evaluate_policy(
+            snapshot_dir, eval_seeds, run_dir, run_id=run_id, commit=commit,
+            env_name=manifest["environment"], split=split, sandbox_config=sandbox,
+            max_workers=manifest.get("max_workers", 4),
+        )
+        row = self._row_from_eval(
+            result, run_id, run_dir, None, self._tag_for_commit(repo, commit),
+            "operator_eval", complexity, complexity["source_hash"],
+        )
+        row["rejection_reason"] = None  # informational evaluation, not a failed candidate
+        ledger.record_run(row)
+        return result
+
+    @staticmethod
+    def _tag_for_commit(repo: PolicyRepo, commit: str) -> str:
+        tags = repo._git("tag", "--points-at", commit, check=False).splitlines()
+        vtags = sorted((t for t in tags if re.fullmatch(r"v\d+", t)), key=lambda t: int(t[1:]))
+        return vtags[-1] if vtags else commit[:8]
+
+    def _select_parent(self, ledger: Ledger, meta_default_best: str, strategy: str, seed: int) -> dict[str, Any]:
+        if strategy == "best":
+            row = ledger.get_run(ledger.get_meta("best_run_id", meta_default_best))
+            if row:
+                return row
+        accepted = [r for r in ledger.list_runs(1000) if r["accepted"] and r["split"] == "dev" and r.get("score_mean") is not None]
+        if not accepted:
+            raise RuntimeError("No accepted parent versions available to branch from")
+        if strategy == "random":
+            return random.Random(seed).choice(accepted)
+        if strategy == "score_child_prop":
+            from contextlib import closing
+            with closing(ledger._connect()) as conn:
+                children = dict(conn.execute("SELECT parent_run_id, COUNT(*) FROM lineage GROUP BY parent_run_id").fetchall())
+            best_score = max(float(r["score_mean"]) for r in accepted)
+            weights = []
+            for r in accepted:
+                diff = (float(r["score_mean"]) - best_score) / max(20.0, best_score * 0.2)
+                w = math.exp(max(-20.0, min(0.0, 3.0 * diff))) / (1.0 + int(children.get(r["run_id"], 0)))
+                weights.append(max(1e-6, w))
+            return random.Random(seed).choices(accepted, weights=weights, k=1)[0]
+        row = ledger.get_run(meta_default_best)
+        if not row:
+            raise RuntimeError("Best run missing from ledger")
+        return row
+
+    def _client_for_branch(self, client: AgentClient, artifact_dir: Path) -> AgentClient:
+        if isinstance(client, CommandAgentClient):
+            return CommandAgentClient(client.command, timeout_sec=client.timeout_sec, artifact_dir=artifact_dir)
+        return client
+
+    def improve(
+        self,
+        exp_ref: str = "latest",
+        agent_client: AgentClient | None = None,
+        max_iterations: int = 5,
+        branches: int = 1,
+        parent_strategy: str = "best",
+        sandbox_config: SandboxConfig | None = None,
+        smoke_seeds_count: int = 0,
+    ) -> dict[str, Any]:
+        exp_dir = self.resolve_experiment(exp_ref)
+        manifest = self._load_manifest(exp_dir)
+        thresholds = manifest["thresholds"]
+        budgets = manifest["budgets"]
+        ledger = Ledger(exp_dir)
+        repo = PolicyRepo(exp_dir / manifest["policy_repo"])
+        sandbox_config = self._sandbox_config(manifest, sandbox_config)
+        client = agent_client or DemoAgent()
+
+        baseline_row = next((r for r in ledger.list_runs(2000) if r["change_type"] == "baseline"), None)
+        if baseline_row is None:
+            raise RuntimeError("Experiment ledger has no baseline run")
+        baseline_exp = json.loads(Path(baseline_row["experiment_json"]).read_text(encoding="utf-8"))
+
+        stop_reason = "completed"
+        history = []
+        stall_count = 0
+
+        for iteration in range(1, max_iterations + 1):
+            spent_steps = ledger.total_environment_steps()
+            spent_cost = ledger.total_api_cost_usd()
+            max_steps_budget = budgets.get("max_env_steps")
+            max_cost = budgets.get("max_api_cost_usd")
+            if max_steps_budget is not None and spent_steps >= max_steps_budget:
+                stop_reason = "environment_step_budget_exhausted"
+                break
+            if max_cost is not None and spent_cost >= max_cost:
+                stop_reason = "api_cost_budget_exhausted"
+                break
+
+            parent = self._select_parent(ledger, ledger.get_meta("best_run_id", ""), parent_strategy, seed=iteration + spent_steps)
+            parent_commit = repo.resolve_commit(parent["git_commit"])
+            parent_exp = json.loads(Path(parent["experiment_json"]).read_text(encoding="utf-8"))
+
+            iter_dir = exp_dir / "iterations" / f"iter_{iteration:03d}_{parent['run_id']}_{datetime.now().strftime('%H%M%S%f')[:12]}"
+            iter_dir.mkdir(parents=True, exist_ok=True)
+
+            # Prepare clean detached HEAD at parent commit for branch worktrees.
+            repo.checkout_ref(parent_commit)
+            budget_info = {
+                "cumulative_env_steps_used": spent_steps,
+                "max_env_steps": max_steps_budget,
+                "remaining_env_steps": (max_steps_budget - spent_steps) if max_steps_budget is not None else None,
+                "api_cost_usd_spent": round(spent_cost, 4),
+                "max_api_cost_usd": max_cost,
+                "note": "All probe/eval/holdout environment steps count toward cumulative_env_steps_used.",
+            }
+            evidence_template = build_evidence(
+                ledger=ledger, repo=repo, parent_run=parent, baseline_run=baseline_row,
+                run_dir=iter_dir, budget=budget_info,
+            )
+            write_evidence(evidence_template, iter_dir)
+            (iter_dir / "parent_metrics.json").write_text(
+                json.dumps({"parent_run_id": parent["run_id"], "parent_version": parent["policy_version"], "dev": parent_exp.get("score_mean")}, indent=2),
+                encoding="utf-8",
+            )
+
+            run_ids = [ledger.next_run_id() for _ in range(branches)]
+            worktrees: list[Path] = []
+            branches_state: list[dict[str, Any]] = []
+            try:
+                for b in range(branches):
+                    wt = iter_dir / f"worktree_b{b}"
+                    subprocess.run(["git", "worktree", "add", "--detach", "--quiet", str(wt), parent_commit], cwd=str(repo.path), check=True)
+                    worktrees.append(wt)
+                    branches_state.append(
+                        {
+                            "branch_index": b, "run_id": run_ids[b], "worktree": wt, "repo": PolicyRepo(wt),
+                            "run_dir": exp_dir / "runs" / run_ids[b],
+                            "proposal_obj": None, "proposal": None, "preflight_ok": False,
+                            "preflight_reason": "", "changed_files": [], "agent_error": None,
+                            "tests_passed": False, "eval": None, "complexity": None,
+                            "dev_admitted": False, "gate_reasons": [], "objective": -1e18, "cost_usd": 0.0,
+                        }
+                    )
+
+                # 1) Concurrent agent proposals inside isolated git worktrees.
+                def propose_one(st: dict[str, Any]) -> None:
+                    b = st["branch_index"]
+                    art = iter_dir / f"agent_branch_{b}"
+                    local_client = self._client_for_branch(client, art)
+                    try:
+                        ev = dict(evidence_template)
+                        ev["branch_index"] = b
+                        ev["total_branches"] = branches
+                        proposal_obj = local_client.propose(ev, st["worktree"], branch_index=b)
+                        st["proposal_obj"] = proposal_obj
+                        st["proposal"] = proposal_obj.to_dict()
+                        st["cost_usd"] = float(proposal_obj.cost_usd)
+                    except NoMoreProposals:
+                        st["no_more_proposals"] = True
+                        st["proposal"] = {"diagnosis": "agent signaled convergence", "hypothesis": ""}
+                    except Exception as exc:
+                        st["agent_error"] = f"{type(exc).__name__}: {exc}"
+                        st["proposal"] = {"diagnosis": "agent call failed", "hypothesis": "", "feedback": st["agent_error"]}
+
+                with ThreadPoolExecutor(max_workers=max(1, min(branches, 4))) as pool:
+                    list(pool.map(propose_one, branches_state))
+                if all(st.get("no_more_proposals") for st in branches_state):
+                    stop_reason = "agent_converged_no_more_proposals"
+                    break
+
+                # 2) Preflight diff review on every branch (fail fast, zero episode runs).
+                for st in branches_state:
+                    st["run_dir"].mkdir(parents=True, exist_ok=True)
+                    (st["run_dir"] / "proposal.json").write_text(json.dumps(st["proposal"], ensure_ascii=False, indent=2), encoding="utf-8")
+                    if st["agent_error"]:
+                        st["preflight_reason"] = f"agent_error: {st['agent_error']}"
+                        continue
+                    declared = st["proposal"].get("changed_files") or []
+                    # If agent omitted changed_files, trust reviewed git status instead of failing clerical omission.
+                    ok, reason, changed = st["repo"].preflight_changes(declared if declared else None)
+                    st["preflight_ok"] = ok
+                    st["preflight_reason"] = reason
+                    st["changed_files"] = changed
+                    if ok:
+                        st["diff_id"] = _diff_identifier(st["worktree"], st["repo"])
+                    else:
+                        (st["run_dir"] / "proposal.json").write_text(
+                            json.dumps({**st["proposal"], "feedback": reason}, ensure_ascii=False, indent=2), encoding="utf-8"
+                        )
+                        st["proposal"]["feedback"] = reason
+
+                # 3) Test gate (unit + immutable platform contract/source audit) concurrently.
+                test_passed_states = []
+
+                def test_one(st: dict[str, Any]) -> None:
+                    snap_dir = st["run_dir"] / "policy_snapshot"
+                    st["repo"].export_snapshot(snap_dir, ref=None)
+                    st["complexity"] = analyze_policy(snap_dir)
+                    passed, feedback = run_tests_gate(SandboxExecutor(sandbox_config), snap_dir, st["run_dir"] / "tests")
+                    st["tests_passed"] = passed
+                    st["tests_feedback"] = feedback
+
+                with ThreadPoolExecutor(max_workers=max(1, min(branches, max_workers_global(manifest)))) as pool:
+                    tasks = [st for st in branches_state if st["preflight_ok"]]
+                    list(pool.map(test_one, tasks))
+                test_passed_states = [st for st in branches_state if st["preflight_ok"] and st["tests_passed"]]
+
+                # Optional smoke stage for catastrophic candidates before full dev evaluation.
+                if smoke_seeds_count > 0 and test_passed_states and len(manifest["seeds"]) > smoke_seeds_count:
+                    smoke_seeds = manifest["seeds"][: smoke_seeds_count]
+                    smoke_map: dict[str, dict[str, Any]] = {}
+
+                    def smoke_one(st: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+                        r = evaluate_policy(
+                            st["run_dir"] / "policy_snapshot", smoke_seeds, st["run_dir"] / "smoke",
+                            run_id=f"{st['run_id']}-smoke", commit="candidate", env_name=manifest["environment"],
+                            split="smoke", sandbox_config=sandbox_config, max_workers=1,
+                        )
+                        return st["run_id"], r
+
+                    with ThreadPoolExecutor(max_workers=max(1, min(len(test_passed_states), manifest.get("max_workers", 4)))) as pool:
+                        for rid, res in pool.map(smoke_one, test_passed_states):
+                            smoke_map[rid] = res
+                    parent_scores_smoke = self._scores_on_seeds(parent_exp, smoke_seeds)
+                    ref_smoke_mean = statistics.fmean(parent_scores_smoke) if parent_scores_smoke else 0.0
+                    survivors = []
+                    for st in test_passed_states:
+                        res = smoke_map[st["run_id"]]
+                        st["smoke_score_mean"] = res["score_mean"]
+                        if st["proposal"]["change_type"] != "refactor" and res["score_mean"] < 0.5 * ref_smoke_mean and ref_smoke_mean > 0:
+                            st["preflight_reason"] = f"smoke gate rejected: score_mean {res['score_mean']} < 50% of parent smoke mean {ref_smoke_mean:.1f}"
+                        else:
+                            survivors.append(st)
+                    test_passed_states = survivors
+
+                # 4) Full dev-seed evaluation of surviving branches, bounded total subprocess workers.
+                def eval_one(st: dict[str, Any]) -> None:
+                    inner_workers = max(1, manifest.get("max_workers", 4) // max(1, len(test_passed_states)))
+                    st["eval"] = evaluate_policy(
+                        st["run_dir"] / "policy_snapshot", manifest["seeds"], st["run_dir"],
+                        run_id=st["run_id"], commit="uncommitted",
+                        env_name=manifest["environment"], split="dev", sandbox_config=sandbox_config,
+                        max_workers=inner_workers, baseline=baseline_exp, previous_run_id=parent["run_id"],
+                    )
+                    self._score_dev_gate(st, parent, thresholds)
+
+                with ThreadPoolExecutor(max_workers=max(1, min(len(test_passed_states), 4))) as pool:
+                    list(pool.map(eval_one, test_passed_states))
+
+                evaluated_states = [st for st in test_passed_states if st["eval"] is not None]
+                if evaluated_states:
+                    stall_count = 0
+                    best_dev = max(
+                        evaluated_states,
+                        key=lambda s: (s["dev_admitted"], round(s["objective"], 6), -float(s["complexity"]["complexity_score"])),
+                    )
+                else:
+                    stall_count += 1
+                    # Pick first preflight/test state just to record the iteration failure cleanly.
+                    best_dev = next(iter(branches_state), None)
+
+                winner = None
+                if evaluated_states and best_dev is not None:
+                    rejection_summary = "; ".join(best_dev["gate_reasons"]) or "all evaluated branches failed admission or sealed holdout gates"
+                else:
+                    rejection_summary = "No branch reached dev evaluation (preflight/test/smoke rejected or agent failed)"
+                if best_dev is not None and best_dev["dev_admitted"]:
+                    cand_holdout = None
+                    parent_holdout = ledger.get_holdout(parent["run_id"])
+                    if thresholds.get("check_holdout", True) and manifest.get("holdout_seeds"):
+                        cand_holdout = self._evaluate_sealed_holdout(
+                            ledger, exp_dir, manifest, best_dev["run_id"], "candidate", best_dev["run_dir"] / "policy_snapshot", sandbox_config
+                        )
+                    holdout_ok, holdout_reason = True, "holdout gate passed (or disabled)"
+                    if cand_holdout is not None and parent_holdout is not None:
+                        drop = float(cand_holdout["score_mean"]) - float(parent_holdout["score_mean"])
+                        limit = -abs(float(thresholds.get("max_holdout_regression", 25.0)))
+                        holdout_ok = drop >= limit
+                        holdout_reason = "sealed holdout gate passed" if holdout_ok else "sealed holdout regression exceeded tolerance"
+
+                    if holdout_ok:
+                        winner = best_dev
+                    else:
+                        best_dev["gate_reasons"].append(holdout_reason)
+                        rejection_summary = holdout_reason
+
+                # Persist branch outcomes and decisions (holdout numbers never enter decision.json or JSONL).
+                for st in branches_state:
+                    if st is winner:
+                        continue
+                    if st["agent_error"]:
+                        reason = st["preflight_reason"]
+                    elif not st["preflight_ok"]:
+                        reason = "rejected_preflight: " + st["preflight_reason"]
+                    elif not st["tests_passed"]:
+                        reason = "rejected_tests: unit or contract tests failed"
+                    elif st["eval"] is None:
+                        reason = st.get("preflight_reason") or "rejected_smoke_gate"
+                    else:
+                        reason = "rejected_gate: " + ("; ".join(st["gate_reasons"]) if st["gate_reasons"] else "outcompeted_by_better_branch")
+                    st["final_rejection"] = reason
+                    self._record_branch(ledger, st, parent["run_id"], accepted=False, version_tag=None, commit=None, rejection_reason=reason)
+
+                new_commit = None
+                new_tag = None
+                if winner is not None:
+                    repo.checkout_ref(parent_commit)
+                    _safe_copy_worktree_files(winner["run_dir"] / "policy_snapshot", repo.path, winner["changed_files"])
+                    ok, reason, _ = repo.preflight_changes(winner["changed_files"])
+                    if not ok:
+                        raise RuntimeError(f"Post-selection preflight failed unexpectedly: {reason}")
+                    msg = f"[{winner['proposal']['change_type']}] {winner['proposal']['signature']}: {winner['proposal']['hypothesis'][:90]}"
+                    repo._git("add", "-A")
+                    repo._git("commit", "-q", "-m", msg)
+                    new_commit = repo.head()
+                    new_tag = repo.next_version_tag()
+                    repo.tag(new_tag, new_commit)
+                    self._record_branch(ledger, winner, parent["run_id"], accepted=True, version_tag=new_tag, commit=new_commit, rejection_reason=None)
+                    exp_json_file = Path(winner["run_dir"]) / "experiment.json"
+                    exp_json_data = json.loads(exp_json_file.read_text(encoding="utf-8"))
+                    exp_json_data["commit"] = new_commit
+                    exp_json_data["version_tag"] = new_tag
+                    exp_json_data["accepted"] = True
+                    exp_json_file.write_text(json.dumps(exp_json_data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+                    # Update global champion pointer only if this candidate beats (or matches-refactor) global best.
+                    global_best = ledger.get_run(ledger.get_meta("best_run_id"))
+                    win_obj = winner["objective"]
+                    best_obj = self._objective_from_row(global_best, thresholds) if global_best else -1e18
+                    is_champion_upgrade = win_obj >= best_obj - 1e-6
+                    if is_champion_upgrade or winner["proposal"]["change_type"] == "refactor":
+                        if is_champion_upgrade:
+                            repo._git("branch", "-f", "champion", new_commit)
+                            ledger.set_meta("best_run_id", winner["run_id"])
+                            ledger.set_meta("champion_version", new_tag)
+                    repo._git("checkout", "-q", "champion")
+                    rejection_summary = "accepted"
+                    decision_summary_reason = "accepted"
+                else:
+                    new_tag = None
+                    repo.checkout_ref("champion")
+                    decision_summary_reason = rejection_summary
+
+                iter_decision = {
+                    "iteration": iteration,
+                    "parent_run_id": parent["run_id"],
+                    "parent_version": parent["policy_version"],
+                    "accepted_run_id": winner["run_id"] if winner else None,
+                    "accepted_version": new_tag,
+                    "commit": new_commit,
+                    "stall_count": stall_count,
+                    "branches": [
+                        {
+                            "branch_index": st["branch_index"],
+                            "run_id": st["run_id"],
+                            "signature": (st["proposal"] or {}).get("signature"),
+                            "change_type": (st["proposal"] or {}).get("change_type"),
+                            "tests_passed": st["tests_passed"],
+                            "score_mean": st["eval"]["score_mean"] if st["eval"] else None,
+                            "score_worst": st["eval"]["score_worst"] if st["eval"] else None,
+                            "failure_reasons": st["eval"]["failure_reasons"] if st["eval"] else None,
+                            "complexity_score": (st["complexity"] or {}).get("complexity_score"),
+                            "accepted": st is winner,
+                            "reason": "accepted" if st is winner else st.get("final_rejection", st["preflight_reason"]),
+                        }
+                        for st in branches_state
+                    ],
+                    "reason": decision_summary_reason,
+                }
+                (iter_dir / "decision.json").write_text(json.dumps(iter_decision, ensure_ascii=False, indent=2), encoding="utf-8")
+                history.append(iter_decision)
+
+                if stall_count >= int(budgets.get("stall_abort_after", 4)):
+                    stop_reason = "stalledSearch: consecutive iterations failed before dev evaluation"
+                    break
+            finally:
+                for wt in worktrees:
+                    subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=str(repo.path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(["git", "worktree", "prune"], cwd=str(repo.path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                repo._git("checkout", "-q", "champion", check=False)
+
+        repo.checkout_ref("champion")
+        return {
+            "experiment_dir": str(exp_dir),
+            "stop_reason": stop_reason,
+            "champion_version": ledger.get_meta("champion_version"),
+            "best_run_id": ledger.get_meta("best_run_id"),
+            "iterations_run": len(history),
+            "history": history,
+            "total_environment_steps": ledger.total_environment_steps(),
+            "total_api_cost_usd": round(ledger.total_api_cost_usd(), 4),
+        }
+
+    def _scores_on_seeds(self, exp: dict[str, Any], seeds: list[int]) -> list[float]:
+        by_seed = {ep["seed"]: ep["score"] for ep in exp.get("episodes", [])}
+        return [float(by_seed[s]) for s in seeds if s in by_seed]
+
+    def _objective_from_row(self, row: dict[str, Any] | None, thresholds: dict[str, Any]) -> float:
+        if not row or row.get("score_mean") is None:
+            return -1e18
+        std_pen = float(thresholds.get("std_penalty", 0.0))
+        return float(row["score_mean"]) - std_pen * float(row.get("score_std") or 0.0)
+
+    def _score_dev_gate(self, st: dict[str, Any], parent: dict[str, Any], thresholds: dict[str, Any]) -> None:
+        ev = st["eval"]
+        mean = float(ev["score_mean"])
+        std = float(ev["score_std"])
+        parent_mean = float(parent.get("score_mean") or 0.0)
+        parent_worst = float(parent.get("score_worst") or 0.0)
+        change_type = st["proposal"]["change_type"]
+        reasons: list[str] = []
+
+        worst_tol = abs(float(thresholds.get("max_worst_regression", 0.0)))
+        if float(ev["score_worst"]) < parent_worst - worst_tol:
+            reasons.append(f"score_worst regressed ({ev['score_worst']} < {parent_worst} - {worst_tol})")
+
+        if change_type == "refactor":
+            tol = float(thresholds.get("refactor_tolerance", 1.0))
+            c_now = float(st["complexity"]["complexity_score"])
+            c_parent = float(parent.get("complexity_score") or c_now)
+            if mean < parent_mean - tol:
+                reasons.append(f"refactor dropped score_mean ({mean} < {parent_mean} - {tol})")
+            if c_now >= c_parent - 1e-6:
+                reasons.append(f"refactor did not reduce complexity_score ({c_now} >= {c_parent})")
+            st["objective"] = mean - float(thresholds.get("std_penalty", 0.0)) * std
+        else:
+            min_delta = float(thresholds.get("min_mean_delta", 2.0))
+            if mean < parent_mean + min_delta:
+                reasons.append(f"mean improvement below threshold ({mean} < {parent_mean} + {min_delta})")
+            st["objective"] = mean - float(thresholds.get("std_penalty", 0.0)) * std
+
+        if not st["tests_passed"]:
+            reasons.append("tests failed")
+        st["gate_reasons"] = reasons
+        st["dev_admitted"] = not reasons
+
+    def _record_branch(
+        self, ledger: Ledger, st: dict[str, Any], parent_run_id: str,
+        accepted: bool, version_tag: str | None, commit: str | None, rejection_reason: str | None,
+    ) -> None:
+        run_dir = st["run_dir"]
+        eval_result = st["eval"] or {
+            "run_id": st["run_id"],
+            "commit": commit or "uncommitted",
+            "split": "dev",
+            "seeds": [],
+            "tests_passed": st["tests_passed"],
+        }
+        proposal = dict(st["proposal"] or {})
+        feedback_parts = [str(proposal.get("feedback") or "")]
+        if not st.get("tests_passed") and st.get("tests_feedback"):
+            feedback_parts.append(st["tests_feedback"][:1500])
+        if rejection_reason:
+            feedback_parts.insert(0, rejection_reason)
+        proposal["feedback"] = _tail(" ".join(p for p in feedback_parts if p), 1800)
+        row = self._row_from_eval(
+            eval_result,
+            run_id=st["run_id"],
+            run_dir=run_dir,
+            parent_run_id=parent_run_id,
+            policy_version=version_tag or f"cand-{st['branch_index']}",
+            change_type=proposal.get("change_type", "structural"),
+            complexity=st.get("complexity"),
+            diff_identifier=st.get("diff_id"),
+            proposal=proposal,
+            rejection_reason=rejection_reason,
+            status="accepted" if accepted else "rejected",
+            cost_usd=st.get("cost_usd", 0.0),
+        )
+        if not accepted:
+            # Informational evaluations that never failed a gate shouldn't be recorded as non-candidates here;
+            # branch records are always proposals, so keep rejection_reason populated.
+            row["status"] = "rejected"
+        ledger.record_run(row)
+        ledger.record_decision(
+            st["run_id"],
+            {
+                "accepted": accepted,
+                "version_tag": version_tag,
+                "commit": commit,
+                "reason": "accepted" if accepted else (rejection_reason or "rejected"),
+            },
+        )
+        exp_json_path = Path(row["experiment_json"])
+        if not exp_json_path.exists():
+            minimal = {
+                "run_id": st["run_id"], "commit": "uncommitted", "environment": "breakout",
+                "seeds": [], "score_mean": None, "score_std": None, "score_worst": None,
+                "success_rate": None, "timeout_rate": None, "failure_reasons": {},
+                "tests_passed": st["tests_passed"], "rejection_reason": rejection_reason,
+                "replays": [], "episodes": [],
+            }
+            exp_json_path.write_text(json.dumps(minimal, ensure_ascii=False, indent=2), encoding="utf-8")
+        (run_dir / "decision.json").write_text(
+            json.dumps({"accepted": accepted, "version_tag": version_tag, "commit": commit, "reason": rejection_reason or "accepted"}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def compare(self, exp_ref: str, ref_a: str, ref_b: str) -> dict[str, Any]:
+        exp_dir = self.resolve_experiment(exp_ref)
+        ledger = Ledger(exp_dir)
+        repo = PolicyRepo(exp_dir / "policy")
+        ra = ledger.resolve_run(ref_a)
+        rb = ledger.resolve_run(ref_b)
+        if not ra or not rb:
+            raise KeyError(f"Could not resolve both refs ({ref_a!r}, {ref_b!r}) to evaluated runs")
+        ea = json.loads(Path(ra["experiment_json"]).read_text(encoding="utf-8")) if Path(ra["experiment_json"]).exists() else {}
+        eb = json.loads(Path(rb["experiment_json"]).read_text(encoding="utf-8")) if Path(rb["experiment_json"]).exists() else {}
+        diff_stat = "(no git diff)"
+        diff_text = ""
+        try:
+            ca, cb = repo.resolve_commit(ra["git_commit"]), repo.resolve_commit(rb["git_commit"])
+            if ca != cb:
+                diff_stat = repo.diff_stat(ca, cb)
+                diff_text = repo.diff(ca, cb)
+            else:
+                diff_stat = "(identical commit tree)"
+        except Exception:
+            # Uncommitted candidate snapshots archived in run dirs can still be diffed.
+            import difflib
+            snap_a, snap_b = Path(ra["run_dir"]) / "policy_snapshot", Path(rb["run_dir"]) / "policy_snapshot"
+            if snap_a.is_dir() and snap_b.is_dir():
+                lines: list[str] = []
+                rel_files = sorted({p.relative_to(snap_a).as_posix() for p in snap_a.rglob("*") if p.is_file() and "__pycache__" not in p.parts} | {p.relative_to(snap_b).as_posix() for p in snap_b.rglob("*") if p.is_file() and "__pycache__" not in p.parts})
+                for rel in rel_files:
+                    ta = (snap_a / rel).read_text(encoding="utf-8", errors="replace").splitlines(keepends=True) if (snap_a / rel).exists() else []
+                    tb = (snap_b / rel).read_text(encoding="utf-8", errors="replace").splitlines(keepends=True) if (snap_b / rel).exists() else []
+                    lines.extend(difflib.unified_diff(ta, tb, fromfile=f"a/{rel}", tofile=f"b/{rel}"))
+                diff_text = "".join(lines)
+                diff_stat = f"{len(diff_text.splitlines())} diff lines across {len(rel_files)} files (snapshot diff)"
+        return {
+            "a": {k: ra.get(k) for k in ("run_id", "policy_version", "git_commit", "score_mean", "score_std", "score_worst", "success_rate", "timeout_rate", "complexity_score", "loc", "failure_reasons")},
+            "b": {k: rb.get(k) for k in ("run_id", "policy_version", "git_commit", "score_mean", "score_std", "score_worst", "success_rate", "timeout_rate", "complexity_score", "loc", "failure_reasons")},
+            "delta_b_minus_a": compare_metrics(ea or ra, eb or rb),
+            "complexity_delta": round(float(rb.get("complexity_score") or 0) - float(ra.get("complexity_score") or 0), 3),
+            "diff_stat": diff_stat,
+            "diff": diff_text,
+            "replays_a": ea.get("replays", []),
+            "replays_b": eb.get("replays", []),
+        }
+
+
+def max_workers_global(manifest: dict[str, Any]) -> int:
+    return int(manifest.get("max_workers", 4))

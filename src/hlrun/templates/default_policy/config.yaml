@@ -1,0 +1,6 @@
+# Heuristic system parameters. The controller reads these at construction time.
+controller_mode: track
+deadband: 3.0
+prediction_safety_margin: 0.0
+horizon_steps: 220
+anti_jitter: false

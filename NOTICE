@@ -1,0 +1,28 @@
+HLRun
+Copyright 2026 HLRun Contributors
+
+This product includes software developed by HLRun contributors, licensed under
+the Apache License, Version 2.0 (the "License").
+
+HLRun is an independent, clean-room implementation. Its architecture and
+evaluation discipline were informed by studying publicly available papers,
+design documents and source code of open-source research prototypes, including:
+
+  - Trinkle23897/learning-beyond-gradients and Trinkle23897/beating-neural-nets
+    (Heuristic Learning experiment discipline: fixed dev/holdout/audit seed
+    splits, append-only trial ledgers, probe-step budgets, and simplification
+    after best-score improvements. Neither repository carries a root LICENSE;
+    HLRun does NOT vendor or copy source code from those two repositories.)
+  - sail-sg/envpool (Apache-2.0) for optional future environment adapters.
+  - SakanaAI/AutoSim (Apache-2.0) for trust-boundary and admission-vs-selection ideas.
+  - SakanaAI/ShinkaEvolve (Apache-2.0) for container sandbox hardening ideas,
+    public/private metric separation, and API budget reservation concepts.
+  - jennyzzt/dgm (Apache-2.0), algorithmicsuperintelligence/openevolve (Apache-2.0),
+    WecoAI/aideml (MIT) and FeiLiu36/EoH (MIT) for evolutionary archive,
+    cascade evaluation and failure-artifact feedback concepts.
+
+facebookresearch/HyperAgents is distributed under CC BY-NC-SA 4.0 (non-commercial);
+HLRun contains no code derived from it.
+
+No source code from these projects is included verbatim in this distribution.
+All trademarks and project names belong to their respective owners.
