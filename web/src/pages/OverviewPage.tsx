@@ -28,7 +28,7 @@ function ExperimentCard({ exp }: { exp: ExperimentSummary }) {
       )}
       <div className="score-compare-row">
         <div>
-          <div className="metric-caption">Champion dev 均分</div>
+          <div className="metric-caption">{exp.environment === 'ant' ? 'Champion 前进距离得分' : 'Champion dev 均分'}</div>
           <div className="big-score">{fmt(champ?.score_mean, 1)}</div>
         </div>
         <div className="text-right">

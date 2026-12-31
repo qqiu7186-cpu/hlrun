@@ -19,6 +19,7 @@ class SandboxConfig:
     backend: str = "local"  # local | docker
     image: str = "python:3.12-slim"
     python_bin: str = "python"
+    python_executable: str = ""  # optional override for local subprocess python (e.g. .venv-3d/bin/python)
     timeout_sec: float = 30.0
     test_timeout_sec: float = 20.0
     cpu_time_sec: int = 25
@@ -179,6 +180,7 @@ class SandboxExecutor:
         log_dir: Path,
         env_name: str = "breakout",
         max_steps: int | None = None,
+        domain_shift: bool = False,
     ) -> CommandOutcome:
         output_dir.mkdir(parents=True, exist_ok=True)
         cfg = self.config
@@ -202,6 +204,8 @@ class SandboxExecutor:
             ]
             if max_steps is not None:
                 cmd += ["--max-steps", str(max_steps)]
+            if domain_shift:
+                cmd.append("--domain-shift")
             return self._execute(
                 cmd,
                 Path.cwd(),
@@ -222,7 +226,7 @@ class SandboxExecutor:
             ignore=shutil.ignore_patterns(".git", "__pycache__"),
         )
         cmd = [
-            sys.executable, "-I", "-B", str(SRC_ROOT / "hlrun" / "worker.py"),
+            (cfg.python_executable or sys.executable), "-I", "-B", str(SRC_ROOT / "hlrun" / "worker.py"),
             "--src-root", str(SRC_ROOT),
             "--policy-dir", str(private_policy.resolve()),
             "--env", env_name,
@@ -231,6 +235,8 @@ class SandboxExecutor:
         ]
         if max_steps is not None:
             cmd += ["--max-steps", str(max_steps)]
+        if domain_shift:
+            cmd.append("--domain-shift")
         return self._execute(
             cmd,
             private_policy.resolve(),
@@ -260,14 +266,14 @@ class SandboxExecutor:
                 docker_container_name=name,
             )
         return self._execute(
-            [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-v"],
+            [(self.config.python_executable or sys.executable), "-B", "-m", "unittest", "discover", "-s", "tests", "-v"],
             policy_snapshot,
             work_dir / "policy_tests.stdout.log",
             work_dir / "policy_tests.stderr.log",
             self.config.test_timeout_sec,
         )
 
-    def run_contract_checks(self, policy_snapshot: Path, work_dir: Path) -> CommandOutcome:
+    def run_contract_checks(self, policy_snapshot: Path, work_dir: Path, env_name: str = "breakout") -> CommandOutcome:
         if self.config.backend == "docker":
             cfg = self.config
             name = f"hlrun-contract-{os.getpid()}-{uuid.uuid4().hex[:10]}"
@@ -277,12 +283,12 @@ class SandboxExecutor:
                 extra_mounts=["-v", f"{SRC_ROOT}:/opt/hl_src:ro", "-w", "/tmp"],
             ) + [
                 cfg.image, "-I", "-B", "/opt/hl_src/hlrun/contract_checks.py",
-                "--src-root", "/opt/hl_src", "--policy-dir", "/policy",
+                "--src-root", "/opt/hl_src", "--policy-dir", "/policy", "--env", env_name,
             ]
         else:
             cmd = [
-                sys.executable, "-I", "-B", str(SRC_ROOT / "hlrun" / "contract_checks.py"),
-                "--src-root", str(SRC_ROOT), "--policy-dir", str(policy_snapshot.resolve()),
+                (self.config.python_executable or sys.executable), "-I", "-B", str(SRC_ROOT / "hlrun" / "contract_checks.py"),
+                "--src-root", str(SRC_ROOT), "--policy-dir", str(policy_snapshot.resolve()), "--env", env_name,
             ]
         return self._execute(
             cmd,

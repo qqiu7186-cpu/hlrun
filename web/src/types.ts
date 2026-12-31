@@ -212,17 +212,31 @@ export interface CompareDetail {
   }>;
 }
 
+export interface TrajectoryFrame {
+  step: number;
+  score: number;
+  ball?: [number, number];
+  paddle?: number;
+  bricks?: number[];
+  torso?: [number, number, number];
+  segs?: number[][];
+  dist?: number;
+}
+
 export interface Trajectory {
   seed: number;
   environment: string;
+  view_kind?: string;
+  model_name?: string;
+  target_distance?: number;
   width: number;
   height: number;
-  paddle_width: number;
-  paddle_height: number;
-  paddle_y: number;
-  ball_radius: number;
-  initial_bricks: Array<{ x: number; y: number; w: number; h: number; row: number }>;
-  frames: Array<{ step: number; ball: [number, number]; paddle: number; score: number; bricks: number[] }>;
+  paddle_width?: number;
+  paddle_height?: number;
+  paddle_y?: number;
+  ball_radius?: number;
+  initial_bricks?: Array<{ x: number; y: number; w: number; h: number; row: number }>;
+  frames: TrajectoryFrame[];
   termination_reason: string;
   score: number;
 }

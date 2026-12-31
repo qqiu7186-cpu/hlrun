@@ -189,7 +189,7 @@ class PlatformHTTPServer(ThreadingHTTPServer):
                     "python": sys.version.split()[0],
                     "web_static_built": (self.web_static_dir / "index.html").exists(),
                     "docker_available": docker_ok,
-                    "environments": ["breakout"],
+                    "environments": ["breakout", "ant"],
                     "sandbox_backends": ["local", "docker"],
                 },
             )
@@ -350,7 +350,10 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
             self.send_json(self._srv.system_info())
             return
         if path == "/api/template":
-            template = mgr.default_template()
+            req_env = (query.get("env") or ["breakout"])[0]
+            if req_env not in ("breakout", "ant"):
+                raise ValueError("env must be breakout or ant")
+            template = mgr.default_template(req_env)
             files = {}
             for p in sorted(template.rglob("*")):
                 if p.is_file() and "__pycache__" not in p.parts:
@@ -358,12 +361,12 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
             self.send_json({
                 "files": files,
                 "defaults": {
-                    "env": "breakout", "seeds": "1..10", "holdout_seeds": "1000..1009", "audit_seeds": "2000..2009",
-                    "min_mean_delta": 2.0, "max_worst_regression": 0.0, "max_holdout_regression": 25.0,
+                    "env": req_env, "seeds": "1..10", "holdout_seeds": "1000..1009", "audit_seeds": "2000..2009",
+                    "min_mean_delta": (5.0 if req_env == "ant" else 2.0), "max_worst_regression": 0.0, "max_holdout_regression": (80.0 if req_env == "ant" else 25.0),
                     "max_iterations": 3, "branches": 1, "max_env_steps": 10_000_000, "max_workers": 4,
                     "sandbox": "local", "image": "python:3.12-slim", "agent": "demo", "command": "claude -p --output-format json --permission-mode acceptEdits",
                 },
-                "physics": {"max_steps": 3600, "paddle_max_speed": 4.6, "paddle_width": 58, "ball_speed_start": 5.6, "brick_count": 40},
+                "physics": ({"max_steps": 400, "action_dim": 8, "target_distance_m": 6.5, "domain_randomization": True, "domain_shift_holdout": True} if req_env == "ant" else {"max_steps": 3600, "paddle_max_speed": 4.6, "paddle_width": 58, "ball_speed_start": 5.6, "brick_count": 40}),
             })
             return
         if path == "/api/overview":
@@ -757,8 +760,8 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
 
     def _post_create_experiment(self, body: dict[str, Any]) -> None:
         env_name = body.get("env", "breakout")
-        if env_name != "breakout":
-            raise ValueError("Currently built-in environment is 'breakout'")
+        if env_name not in ("breakout", "ant"):
+            raise ValueError("Built-in environment must be 'breakout' or 'ant'")
         seeds = parse_seeds(body.get("seeds"), DEFAULT_DEV_SEEDS)
         disable_holdout = bool(body.get("disable_holdout", False))
         holdout_seeds = [] if disable_holdout else parse_seeds(body.get("holdout_seeds"), DEFAULT_HOLDOUT_SEEDS)

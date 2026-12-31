@@ -8,8 +8,14 @@
 [![CI Tests](https://img.shields.io/badge/CI-unittest%20%2B%20offline%20demo-blue)](#测试)
 
 > **这是一个完整的平台，不只是一个 CLI**：内置交互式 Web 控制台（React + TypeScript）、后台任务队列与并发调度、SSE 实时运行推送、版本谱系对比和并排失败回放查看器。前端已预构建并打包进 Python wheel，**安装后一条 `hlrun web` 即可启动整个平台，无需 Node 环境**。
+>
+> **内置双环境闭环**：既包含零依赖的 2D Breakout 离散动作示例，也包含基于 **MuJoCo 4.2 的 3D 四足具身控制示例（Ant，8 维连续力矩动作）**，支持可拖拽旋转视角的 3D 骨骼回放与物理域偏移（domain shift）隐藏门禁。
 
-![HLRun Web 控制台总览](docs/screenshots/01-overview.png)
+![HLRun Web 控制台总览（2D + 3D 双环境）](docs/screenshots/10-overview-3d.png)
+
+| 3D 四足启发式进化曲线 | 3D 机器人并排回放（可拖拽旋转视角） |
+|---|---|
+| ![3D Ant 进化曲线](docs/screenshots/11-ant-3d-overview.png) | ![3D 四足并排回放](docs/screenshots/12-ant-3d-replay-compare.png) |
 
 ### 界面预览（真实无头 Chrome 截图）
 
@@ -74,6 +80,62 @@ policy/
 - **不可变审计账本**：`trials.jsonl` 只追加（拒绝、测试失败、超时、回滚全部永久留档）+ SQLite WAL 物化索引；`summary.csv`、`report.md`、交互式 `report.html`（含曲线、diff、回放链接）随时可重建。
 - **证据压缩而非日志轰炸**：每次只给 Agent Top 3 失败类别（数量与占比）、最差回合、少量代表性 HTML 回放和 PNG 截图路径、相对 `v1` 的受控 diff、死胡同（含上次测试报错摘要）和最近 5KB 安全账本片段。
 - **预算与停滞保护**：累计环境步数预算（probe/评估/holdout 全计入）、API 美元成本预算（兼容 Claude Code `total_cost_usd` envelope）、提案签名去重和连续无效提案的 `stalledSearch` 熔断。
+
+---
+
+## 扩展到 3D 物理世界的具身智能（Heuristic Learning for Embodied Control）
+
+**可以，而且 3D 运动控制正是启发式学习最擅长的领域之一**——LBG 官方的 MuJoCo Ant / HalfCheetah、以及 EnvPool 1.4 原生收录的 11 个 MuJoCo 规则策略都证明了这一点。HLRun 平台已经把底层接口从 `{-1,0,1}` 离散动作泛化为环境自描述契约，新增了第二个内置环境 **MuJoCo Ant（四足，8 维连续关节力矩控制）**。
+
+### 为什么 3D 具身任务和 2D Breakout 不一样，平台做了什么对应设计
+
+| 维度 | 2D Breakout（离散） | 3D MuJoCo Ant（具身连续控制）与平台机制 |
+|---|---|---|
+| **动作空间** | 整数 `{-1, 0, 1}`（左/停/右） | 长度 8 的连续浮点力矩列表（按 `actuator_joint_names` 顺序，范围 `[-1, 1]`）；`policy.reset()` 同样不接收环境 seed |
+| **失败分类** | `missed_ball`（漏球）、`timeout`（超时） | `fallen`（躯干摔倒倾覆）、`insufficient_progress`（存活但未达 6.5m 目标距离），成功为 `target_reached` |
+| **奖励作弊 / 物理投机** | 改评分器、背种子 | **物理不可观测参数隐藏**：策略观测里不暴露当前摩擦系数或域偏移标志；**摔倒罚分 -250**（我们实测发现“向前扑飞出 3 米再倒地”按纯位移反而得分高，加入摔倒罚分消除了“扑倒冲刺”激励） |
+| **防过拟合机制** | 隐藏随机种子 holdout | **域随机化（dev 每次随机地面摩擦 0.85–1.15、躯干质量 0.92–1.08）+ 隐藏物理域偏移 holdout**：留出评估自动叠加更滑地面（额外 ×0.6–0.85 摩擦）与更重躯干（×1.05–1.2 质量），且同样不回流给 Agent |
+| **跨解释器沙盒** | 系统默认 Python 零依赖运行 | MuJoCo 安装在独立 `.venv-3d`（Python 3.12），平台主进程无需安装 mujoco/numpy，自动在沙盒子进程里调用 `.venv-3d/bin/python` |
+| **3D 证据回放** | 2D Canvas 球/挡板/砖块轨迹 | 真实 MuJoCo 胶囊几何 3D 线段导出 → 浏览器 Canvas 透视投影（无 WebGL/GPU 依赖），支持**鼠标拖拽旋转相机、缩放、地面网格与行走轨迹尾迹**，也可双版本同步对比 |
+
+### 安装 3D 环境支持（可选，一行命令）
+
+Breakout 默认环境仍然零第三方依赖；想跑 3D MuJoCo Ant 时安装隔离的 Python 3.12 环境即可：
+
+```bash
+# 方式 A：用 Makefile（推荐，自动用 uv 在 .venv-3d 安装 mujoco + numpy）
+make setup-3d
+
+# 方式 B：如果你主 Python 就是 3.11+ 且有 mujoco，直接装可选 extra 也行：
+# pip install -e ".[mujoco]"
+
+# 然后像普通实验一样创建 ant 实验（CLI 或 Web 页面选「3D 四足具身」）
+hlrun experiment create --env ant --seeds 1..10 --name my-ant
+hlrun agent improve latest --max-iterations 5
+```
+
+在 Web 控制台「新建实验任务」里点击 **「3D 四足具身（MuJoCo Ant）」** 即可直接创建并离线进化。若要在 Docker 强隔离沙盒中跑 3D，可用 `docker/Dockerfile.mujoco` 构建一个预装 mujoco/numpy 的镜像，并在新建实验时指定该镜像名。
+
+### 3D 具身进化的实测结果（MuJoCo 4.2 真实物理，非预设值）
+
+| 阶段 | 策略变化（代码与参数） | Dev 均分 | Dev 成功 / 摔倒 | 隐藏域偏移 Holdout 均分 | Holdout 成功率 |
+|---|---|---:|---|---:|---:|
+| 初始基线 `v1` | 四腿同相小幅度原地弹跳 | **48.8** | 0%（10 局推进不足） | **100.7** | 0% |
+| 阶段 1 `v2` | 引入四腿相位时钟 + 腿间相位偏移（前后交替步态），附相位差单元测试 | **307.2** | 0%（0 摔倒） | **323.5** | 0% |
+| 阶段 2 未采纳 | 只调参数提高步频与增益试图提速（单测全过） | **-89.6** | 0%（**9 局摔倒 `fallen`**） | 拒绝不跑 | — |
+| 阶段 3 `v3` | 拒绝后读到死胡同，改代码加入 hip 二阶 cos 谐波解耦项 + 逐腿非对称系数 | **830.4** | **90%（0 摔倒）** | **803.6** | **80%（0 摔倒）** |
+
+整条 3D 闭环从网页提交到跑出 `v3` 实测约 **5.5 秒**（单回合 2500 次物理子步积分只需约 0.045 秒）。
+
+### 对“具身智能 HL 能力边界”的诚实说明
+
+- **很擅长的场景**：有清晰物理结构的周期运动控制（四足/双足步态相位生成、倒立摆/平衡车、机械臂关节空间轨迹与 PD 阻抗调节、状态机 + 反射恢复）。因为它把“摔倒方向、足端滑移、步态失相”变成了可读代码和可回放轨迹，修改 hypothesis 非常直接。
+- **不能直接照搬 LBG 数字到真机**：LBG 的灵巧手转笔 89.2% 是**仿真内**“释放时看一次带噪读数 + 8 姿势开环循环”，尚未验证真机 sim-to-real。在仿真器里进化的代码也可能利用特定接触求解器特性（仿真器黑客）。
+- **从仿真走向真机或高维灵巧操作时需要补齐**：
+  1. 更系统的 **domain randomization**（质心偏移、执行器时延、传感器延迟/噪声、连杆摩擦与磨损、外力推扰）+ **物理参数留出集**（HLRun 已内置第一版摩擦/质量偏移留出框架，可继续加推扰与质量分布维度）；
+  2. **动作平滑与能耗惩罚**（限制关节力矩变化率 slew rate，惩罚瞬时冲击，避免控制器输出高频抖动指令）；
+  3. 高维灵巧手操作若纯手写 `if-else` 收敛太慢，建议采用**混合路线**：让 Coding Agent 进化控制结构与状态机，同时把相位系数/刚度/落点参数交给小规模 CMA-ES 或局部网格搜索（LBG 的标量调参 `search.py` 与纯代码结构改进分离的思路正好对应这一点）；
+  4. 大吞吐并行 rollout 若上 MuJoCo GPU 批量仿真或 EnvPool，可直接在 `Environment` 接口下实现向量化后端（当前 Ant 单进程 CPU 子进程隔离已经足够秒级迭代）。
 
 ---
 

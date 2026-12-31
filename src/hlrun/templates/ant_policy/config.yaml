@@ -1,0 +1,12 @@
+# 3D MuJoCo Ant heuristic parameters (comma-separated 4-leg lists: order legs 1..4).
+controller_mode: idle_bounce
+stride_freq: 0.18
+gain_kp: 3.0
+gain_kd: 0.8
+hip_bias: 0.0
+ankle_bias: 0.0
+ankle_nominal: 1.0,-1.0,-1.0,1.0
+leg_hs: 0.12,0.12,0.12,0.12
+leg_as: 0.08,0.08,0.08,0.08
+leg_ac: 0.0,0.0,0.0,0.0
+leg_phi: 0.0,0.0,0.0,0.0

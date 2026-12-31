@@ -22,6 +22,8 @@ const FAILURE_NOTES: Record<string, string> = {
   timeout: '回合达到最大步数仍未清台。策略可能保住了球，但击球角度过于垂直，导致球在已打穿的通道中重复往返；可考虑卡死检测与击球角度偏置。',
   policy_error: '策略代码抛出运行时异常。查看单测与回合 stderr，检查边界值与空列表防御。',
   unit_test_failed: '仓库回归测试或平台契约测试未通过。此时平台不会采信任何分数。',
+  fallen: '机器人躯干触地过低或倾覆摔倒。高频高刚度振荡容易导致步态失相扑倒；检查摆幅与 PD 增益是否超出支撑能力，回放可拖拽旋转 3D 视角观察。',
+  insufficient_progress: '机器人保持站立/存活但未达到目标前进距离。说明步态协调性或足部有效推进力不足；查看 3D 回放中的足端落点与地面行走尾迹线。',
 };
 
 export function ExperimentDetailPage({ expId, params }: { expId: string; params: URLSearchParams }) {
@@ -229,7 +231,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
       {tab === 'overview' && (
         <div>
           <div className="kpi-grid mt-md">
-            <div className="stat-card"><div className="muted text-xs">Champion Dev 均分</div><div className="stat-value">{fmt(champ?.score_mean)}</div><div className={`text-xs ${delta >= 0 ? 'text-green' : 'text-red'}`}>相对基线 {fmtSigned(delta)}</div></div>
+            <div className="stat-card"><div className="muted text-xs">{s.environment === 'ant' ? 'Champion Dev 前进距离得分' : 'Champion Dev 均分'}</div><div className="stat-value">{fmt(champ?.score_mean)}</div><div className={`text-xs ${delta >= 0 ? 'text-green' : 'text-red'}`}>相对基线 {fmtSigned(delta)}</div></div>
             <div className="stat-card"><div className="muted text-xs">Dev 成功率 / 超时率</div><div className="stat-value text-sm-value">{fmtPct(champ?.success_rate)} / {fmtPct(champ?.timeout_rate)}</div><div className="muted text-xs">均方差 {fmt(champ?.score_std)}</div></div>
             <div className="stat-card"><div className="muted text-xs">🔒 隐藏留出均分（仅管理员）</div><div className="stat-value text-green">{fmt(s.operator_holdout_champion?.score_mean)}</div><div className="muted text-xs">基线留出 {fmt(detail.operator_holdout[base?.run_id || '']?.score_mean)} · 不回传给 Agent</div></div>
             <div className="stat-card"><div className="muted text-xs">单测 / 契约测试通过率</div><div className="stat-value">{passRate !== null ? fmtPct(passRate) : '—'}</div><div className="muted text-xs">统计 {evaluatedRuns.length} 次候选测试</div></div>

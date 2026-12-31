@@ -9,6 +9,7 @@ const FILE_ORDER = ['policy.py', 'controller.py', 'state_detector.py', 'config.y
 
 export function NewExperimentPage() {
   const [tpl, setTpl] = useState<TemplateData | null>(null);
+  const [env, setEnv] = useState<'breakout' | 'ant'>('breakout');
   const [name, setName] = useState('');
   const [seeds, setSeeds] = useState('1..10');
   const [holdoutSeeds, setHoldoutSeeds] = useState('1000..1009');
@@ -43,11 +44,18 @@ export function NewExperimentPage() {
   const [autoJump, setAutoJump] = useState(true);
 
   useEffect(() => {
-    apiGet<TemplateData>('/api/template').then((t) => {
+    apiGet<TemplateData>(`/api/template?env=${env}`).then((t) => {
       setTpl(t);
       setFiles(t.files);
     }).catch((e) => setError(e.message));
-  }, []);
+  }, [env]);
+
+  const selectEnv = (next: 'breakout' | 'ant') => {
+    setEnv(next);
+    setPolicyMode('template');
+    setMinMeanDelta(next === 'ant' ? 5 : 2);
+    setMaxHoldoutRegression(next === 'ant' ? 80 : 25);
+  };
 
   useEffect(() => {
     if (!submittedJobId) return;
@@ -80,7 +88,7 @@ export function NewExperimentPage() {
     try {
       const payload: Record<string, any> = {
         name: name.trim() || undefined,
-        env: 'breakout',
+        env,
         seeds,
         holdout_seeds: holdoutSeeds,
         audit_seeds: auditSeeds,
@@ -146,16 +154,33 @@ export function NewExperimentPage() {
       <div className="form-grid">
         <div className="panel">
           <h3 className="panel-title">1. 环境与初始策略</h3>
+          <div className="seg-group mb-md" style={{ width: '100%' }}>
+            <button className={`seg-btn ${env === 'breakout' ? 'active' : ''}`} onClick={() => selectEnv('breakout')}>2D 打砖块（Breakout）</button>
+            <button className={`seg-btn ${env === 'ant' ? 'active' : ''}`} onClick={() => selectEnv('ant')}>3D 四足具身（MuJoCo Ant）</button>
+          </div>
           <div className="form-row">
             <label>实验名称（可选，英文/数字/短横线）</label>
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如 breakout-exp-01（留空自动生成）" />
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder={env === 'ant' ? '例如 ant-gait-01（留空自动生成）' : '例如 breakout-exp-01（留空自动生成）'} />
           </div>
           <div className="physics-box text-xs muted mb-md">
-            <div><b className="text-slate">仿真环境：</b><code>breakout</code>（纯 Python 确定性物理，与策略代码物理隔离）</div>
-            {tpl && (
-              <div className="mt-xs">
-                画面 {400}×{300} · 最大步数钉死 {tpl.physics.max_steps} · 挡板最高速度 {tpl.physics.paddle_max_speed}/帧 · 砖块 {tpl.physics.brick_count} 块 · 动作 ∈ {'{-1,0,1}'}
-              </div>
+            {env === 'breakout' ? (
+              <>
+                <div><b className="text-slate">仿真环境：</b><code>breakout</code>（纯 Python 确定性 2D 物理）</div>
+                <div className="mt-xs">
+                  画面 400×300 · 最大步数钉死 {tpl?.physics.max_steps ?? 3600} · 动作 ∈ {'{-1, 0, 1}'} · 分数 = 击砖得分
+                </div>
+              </>
+            ) : (
+              <>
+                <div><b className="text-slate">仿真环境：</b><code>mujoco_ant</code>（MuJoCo 4.2 真实 3D 刚体接触动力学）</div>
+                <div className="mt-xs">
+                  动作 = <b>8 维连续关节力矩向量</b>（每维 [-1, 1]） · 回合 400 步 · 分数 = 净前进距离厘米数（摔倒额外 -250）· 通关阈值 6.5m
+                </div>
+                <div className="mt-xs text-blue">
+                  具身防过拟合：dev 开启摩擦/质量域随机化；隐藏 holdout 自动叠加<strong>物理域偏移</strong>（更滑地面 + 更重躯干）且分数永不发给 Agent。
+                </div>
+                <div className="mt-xs">local 沙盒自动使用项目 <code>.venv-3d</code> 的 Python 3.12 解释器；如选 docker，镜像需自行预装 mujoco 与 numpy（可用 docker/Dockerfile.mujoco 构建）。</div>
+              </>
             )}
             <div className="mt-xs text-amber">核心环境与计分规则对 Agent 只读；策略不接收环境 seed，也无法调用 open() / os。</div>
           </div>
@@ -164,7 +189,11 @@ export function NewExperimentPage() {
             <button className={`seg-btn ${policyMode === 'custom' ? 'active' : ''}`} onClick={() => setPolicyMode('custom')}>自定义初始策略代码</button>
           </div>
           {policyMode === 'template' ? (
-            <p className="muted text-sm">初始策略只追踪球的当前横坐标（`TrackBallController`），作为所有后续版本的对比基线 `v1`。</p>
+            <p className="muted text-sm">
+              {env === 'ant'
+                ? '初始策略为四腿同相小幅晃动（基线 v1，几乎走不动）。离线 DemoAgent 会演示：引入相位步态 → 过驱动摔倒拒绝回滚 → 二阶谐波解耦步态晋升。'
+                : '初始策略只追踪球的当前横坐标（TrackBallController），作为所有后续版本的对比基线 v1。'}
+            </p>
           ) : (
             <div className="code-editor-box">
               <div className="editor-tabs">

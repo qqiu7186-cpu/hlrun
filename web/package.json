@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test:e2e": "node scripts/ui_e2e.mjs"
+    "test:e2e": "node scripts/ui_e2e.mjs",
+    "test:e2e:3d": "node scripts/ui_3d_e2e.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.98.0",

@@ -32,8 +32,10 @@ HLRun 的第一原则：**先把一个 Breakout 实验做深**（能稳定运行
 
 ## 第四阶段：环境扩展与机器人控制 —— 🚧 计划中（接口已预留）
 
-- [ ] Gymnasium 适配器（`gym:CartPole-v1`、`gym:Acrobot-v1` 等，连续/离散动作映射规范化），参考 LBG `hl_benchmark` 的 dev/holdout/audit 划分
-- [ ] EnvPool 适配器（用于高速 Atari / MuJoCo 批量 rollout，锁定 OS/NumPy/OpenBLAS 版本并披露 wheel 资产体积）
-- [ ] MuJoCo 连续动作环境（Ant、HalfCheetah、InvertedDoublePendulum 等），策略动作从 `{-1,0,1}` 泛化为有界浮点向量
+- [x] 环境与动作契约泛化（环境自描述 `is_valid_action` / `action_contract_text` / `sample_synthetic_observation` / `extract_frame`，支持离散与连续力矩动作）与跨解释器沙盒执行（`local_python` / `python_executable` 独立解释器运行 MuJoCo 环境）
+- [x] 首个 3D 具身连续控制环境：MuJoCo 4.2 Ant 四足（8 维连续力矩），内置 dev 域随机化与**隐藏物理域偏移 holdout 门禁**（更滑地面摩擦与更重躯干分布，且物理参数不出现在观测中）、摔倒防作弊罚分、可拖拽旋转视角的浏览器 3D 骨骼回放与并排对比
+- [ ] Gymnasium 适配器（`gym:CartPole-v1`、`gym:HalfCheetah-v5` 等），参考 LBG `hl_benchmark` 的 dev/holdout/audit 划分
+- [ ] EnvPool / MuJoCo 批量并行适配器（用于大规模并行 rollout 与域随机化，锁定 OS/NumPy/OpenBLAS 版本）
+- [ ] 更多具身物理随机化维度（外力推扰、执行器时延/噪声、地面坡度与不平地形）与动作变化率（slew-rate）惩罚
 - [ ] Linux `bubblewrap` Agent 宿主沙箱后端：在允许 Agent 访问模型 API 网络的同时，从 mount namespace 层面彻底隐藏 `sealed_holdout/` 与其他实验目录（消除宿主机 Agent 越权 `..` 读取的残余风险）
 - [x] 交互式 Web 控制台（React + TypeScript）与本地任务调度器：任务配置、队列并发与同一实验串行保护、SSE 实时运行监控、取消与恢复、版本并排 diff、单/双版本 Canvas 同步回放与事件跳帧、手动回滚 champion（注：实时推送采用单向只读的 SSE，比 WebSocket 更轻量且零第三方后端依赖）

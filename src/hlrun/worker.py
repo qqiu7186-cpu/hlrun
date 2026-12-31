@@ -32,6 +32,7 @@ def run_episode(
     seed: int,
     output_dir: str,
     max_steps: int | None = None,
+    domain_shift: bool = False,
 ) -> dict:
     sys.path.insert(0, src_root)
     from hlrun.config import load_simple_yaml
@@ -43,34 +44,38 @@ def run_episode(
     config_file = policy_path / "config.yaml"
     config = load_simple_yaml(config_file) if config_file.exists() else {}
 
-    env_kwargs = {"max_steps": max_steps} if max_steps is not None else {}
+    env_kwargs: dict = {}
+    if max_steps is not None:
+        env_kwargs["max_steps"] = max_steps
+    if domain_shift and env_name != "breakout":
+        env_kwargs["domain_shift"] = True
     env = make_env(env_name, **env_kwargs)
-    initial_bricks = None
-    frames = []
-    events = []
+
+    traj_meta: dict = {}
+    frames: list[dict] = []
+    events: list[dict] = []
     error_text = None
+    termination_reason = "policy_error"
+    truncated = False
+    terminated = True
+    last_success = False
     policy_time_total = 0.0
     policy_time_max = 0.0
     policy_calls = 0
+    min_remaining: int | None = None
+    initial_bricks_count: int | None = None
     start = time.monotonic()
 
     try:
         observation = env.reset(seed)
-        initial_bricks = [dict(b) for b in observation["bricks"]]
+        traj_meta = env.trajectory_meta()
+        initial_bricks_count = observation.get("bricks_remaining")
+        min_remaining = initial_bricks_count
         policy = load_policy(policy_path, config)
         if hasattr(policy, "reset"):
             policy.reset()
-        frames.append(
-            {
-                "step": 0,
-                "ball": [round(env.ball_x, 2), round(env.ball_y, 2)],
-                "paddle": round(env.paddle_x, 2),
-                "score": env.score,
-                "bricks": list(range(len(initial_bricks))),
-            }
-        )
-        last_brick_count = len(initial_bricks)
-        min_remaining = last_brick_count
+        frames.append(env.extract_frame(observation))
+
         while True:
             t0 = time.perf_counter()
             action = policy.act(observation)
@@ -81,38 +86,24 @@ def run_episode(
             result = env.step(action)
             observation = result["observation"]
             info = result["info"]
-            if info["wall_bounce"] or info["paddle_bounce"] or info["brick_hit"]:
+            if info.get("wall_bounce") or info.get("paddle_bounce") or info.get("brick_hit"):
                 events.append(
                     {
                         "step": env.step_count,
-                        "type": "paddle_bounce"
-                        if info["paddle_bounce"]
-                        else ("wall_bounce" if info["wall_bounce"] else "brick_hit"),
-                        "ball_x": info["ball_x"],
-                        "ball_y": info["ball_y"],
-                        "paddle_x": info["paddle_x"],
+                        "type": "paddle_bounce" if info.get("paddle_bounce") else ("wall_bounce" if info.get("wall_bounce") else "brick_hit"),
+                        "ball_x": info.get("ball_x"),
+                        "ball_y": info.get("ball_y"),
+                        "paddle_x": info.get("paddle_x"),
                     }
                 )
-            if info["bricks_remaining"] != last_brick_count:
-                last_brick_count = info["bricks_remaining"]
-            min_remaining = min(min_remaining, info["bricks_remaining"])
-            frames.append(
-                {
-                    "step": env.step_count,
-                    "ball": [round(env.ball_x, 2), round(env.ball_y, 2)],
-                    "paddle": round(env.paddle_x, 2),
-                    "score": env.score,
-                    "bricks": [
-                        i
-                        for i, b in enumerate(initial_bricks)
-                        if (b["x"], b["y"]) in {(r["x"], r["y"]) for r in observation["bricks"]}
-                    ],
-                }
-            )
+            if initial_bricks_count is not None and observation.get("bricks_remaining") is not None:
+                min_remaining = min(min_remaining, int(observation["bricks_remaining"]))
+            frames.append(env.extract_frame(observation))
             if result["terminated"] or result["truncated"]:
                 termination_reason = result["termination_reason"]
                 truncated = result["truncated"]
                 terminated = result["terminated"]
+                last_success = bool(result.get("success", termination_reason == "cleared"))
                 break
     except Exception as exc:  # Policy failures are evaluation evidence, not platform crashes.
         error_text = "".join(traceback.format_exception_only(type(exc), exc)).strip()
@@ -120,11 +111,12 @@ def run_episode(
         termination_reason = "policy_error"
         truncated = False
         terminated = True
+        last_success = False
 
     duration = time.monotonic() - start
     final_png = out / "final.png"
     final_png.write_bytes(env.render())
-    # Downsample long trajectories while always keeping the final frame.
+
     stride = 1 if len(frames) <= 1500 else 2
     sampled_frames = frames[::stride]
     if frames and sampled_frames[-1] != frames[-1]:
@@ -133,19 +125,15 @@ def run_episode(
     trajectory = {
         "seed": seed,
         "environment": env_name,
-        "width": env.width,
-        "height": env.height,
-        "paddle_width": env.paddle_width,
-        "paddle_height": env.paddle_height,
-        "paddle_y": env.paddle_y,
-        "ball_radius": env.ball_radius,
-        "initial_bricks": initial_bricks or [],
-        "frames": sampled_frames,
         "termination_reason": termination_reason,
         "score": env.score,
+        "domain_shift_eval": domain_shift,
+        **traj_meta,
+        "frames": sampled_frames,
     }
     (out / "trajectory.json").write_text(json.dumps(trajectory, separators=(",", ":")), encoding="utf-8")
 
+    bricks_cleared = (initial_bricks_count - min_remaining) if (initial_bricks_count is not None and min_remaining is not None) else 0
     summary = {
         "seed": seed,
         "score": env.score,
@@ -156,18 +144,19 @@ def run_episode(
         "terminated": terminated,
         "truncated": truncated,
         "termination_reason": termination_reason,
-        "success": termination_reason == "cleared",
+        "success": last_success,
         "illegal_actions": env.illegal_actions,
-        "direction_flips": env.direction_flips,
-        "bricks_cleared": (len(initial_bricks) - min_remaining) if initial_bricks else 0,
-        "total_bricks": len(initial_bricks) if initial_bricks else 0,
+        "direction_flips": getattr(env, "direction_flips", 0),
+        "bricks_cleared": bricks_cleared,
+        "total_bricks": initial_bricks_count or 0,
+        "action_spec": env.action_contract_text(),
         "error": error_text,
         "events": events[-40:],
         "final_png": str(final_png),
         "trajectory": str(out / "trajectory.json"),
     }
     (out / "episode_result.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print(json.dumps({k: summary[k] for k in ("seed", "score", "steps", "termination_reason", "direction_flips")}))
+    print(json.dumps({k: summary[k] for k in ("seed", "score", "steps", "termination_reason")}))
     return summary
 
 
@@ -179,6 +168,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--max-steps", type=int, default=None)
+    parser.add_argument("--domain-shift", action="store_true")
     args = parser.parse_args()
     run_episode(
         args.src_root,
@@ -187,6 +177,7 @@ def main() -> None:
         args.seed,
         args.output_dir,
         args.max_steps,
+        args.domain_shift,
     )
 
 

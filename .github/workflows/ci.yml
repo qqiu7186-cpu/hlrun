@@ -44,3 +44,24 @@ jobs:
           hlrun experiment create --seeds 1..10 --name ci-demo --root /tmp/hlrun-ci
           hlrun agent improve latest --max-iterations 3 --root /tmp/hlrun-ci
           hlrun compare v1 v2 --root /tmp/hlrun-ci --experiment ci-demo
+
+  mujoco-ant-3d:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Create isolated MuJoCo interpreter for sandbox workers
+        run: |
+          uv venv --python 3.12 .venv-3d
+          uv pip install --python .venv-3d/bin/python mujoco numpy
+      - name: Install hlrun into main Python 3.12 test env
+        run: python -m pip install -e .
+      - name: Run cross-interpreter 3D evolution tests
+        run: |
+          export HLRUN_MUJOCO_PYTHON="$PWD/.venv-3d/bin/python"
+          python -m unittest discover -s tests -p 'test_ant_3d.py' -v

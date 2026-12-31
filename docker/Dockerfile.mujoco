@@ -1,0 +1,5 @@
+# Image for running MuJoCo Ant inside HLRun's Docker sandbox backend.
+# Build: docker build -f docker/Dockerfile.mujoco -t hlrun-mujoco:latest .
+FROM python:3.12-slim
+
+RUN pip install --no-cache-dir mujoco numpy

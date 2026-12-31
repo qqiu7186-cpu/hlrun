@@ -53,7 +53,7 @@ def parse_seeds(text: str | list[int] | None, default: list[int]) -> list[int]:
 
 
 def platform_fingerprint() -> str:
-    names = ["envs/base.py", "envs/breakout.py", "evaluation.py", "contract_checks.py", "worker.py"]
+    names = ["envs/base.py", "envs/breakout.py", "envs/ant.py", "evaluation.py", "contract_checks.py", "worker.py"]
     h = hashlib.sha256()
     for rel in names:
         p = SRC_ROOT / "hlrun" / rel
@@ -72,9 +72,9 @@ def _read_tail(path_str: str, limit: int = 1800) -> str:
     return ""
 
 
-def run_tests_gate(sandbox: SandboxExecutor, snapshot: Path, work_dir: Path) -> tuple[bool, str]:
+def run_tests_gate(sandbox: SandboxExecutor, snapshot: Path, work_dir: Path, env_name: str = "breakout") -> tuple[bool, str]:
     unit = sandbox.run_policy_tests(snapshot, work_dir)
-    contract = sandbox.run_contract_checks(snapshot, work_dir)
+    contract = sandbox.run_contract_checks(snapshot, work_dir, env_name=env_name)
     passed = (
         unit.returncode == 0 and not unit.timed_out
         and contract.returncode == 0 and not contract.timed_out
@@ -127,8 +127,8 @@ class ExperimentManager:
         p.mkdir(parents=True, exist_ok=True)
         return p
 
-    def default_template(self) -> Path:
-        return SRC_ROOT / "hlrun" / "templates" / "default_policy"
+    def default_template(self, env_name: str = "breakout") -> Path:
+        return SRC_ROOT / "hlrun" / "templates" / ("ant_policy" if env_name == "ant" else "default_policy")
 
     def resolve_experiment(self, ref: str | None = "latest") -> Path:
         ref = ref or "latest"
@@ -179,10 +179,10 @@ class ExperimentManager:
         audit_seeds: list[int] | None = None,
         sandbox_config: SandboxConfig | None = None,
         max_steps: int | None = None,
-        min_mean_delta: float = 2.0,
+        min_mean_delta: float | None = None,
         std_penalty: float = 0.0,
-        max_worst_regression: float = 0.0,
-        max_holdout_regression: float = 25.0,
+        max_worst_regression: float | None = None,
+        max_holdout_regression: float | None = None,
         check_holdout: bool = True,
         max_env_steps: int = 10_000_000,
         max_api_cost_usd: float | None = None,
@@ -192,14 +192,33 @@ class ExperimentManager:
         progress_callback=None,
         cancel_event=None,
     ) -> dict[str, Any]:
-        if env_name != "breakout":
-            raise ValueError(f"Built-in environment currently supports 'breakout' (got {env_name!r}). See docs for custom Environment adapters.")
-        from .envs import make_env
+        if env_name == "mujoco_ant":
+            env_name = "ant"
+        if env_name not in ("breakout", "ant"):
+            raise ValueError(f"Built-in environment supports 'breakout' and 'ant' (got {env_name!r}). See docs for custom Environment adapters.")
+        env_max_steps = max_steps if max_steps is not None else (3600 if env_name == "breakout" else 400)
+        pinned_max_steps = int(env_max_steps)
+        if min_mean_delta is None:
+            min_mean_delta = 5.0 if env_name == "ant" else 2.0
+        if max_worst_regression is None:
+            max_worst_regression = 0.0
+        if max_holdout_regression is None:
+            max_holdout_regression = 80.0 if env_name == "ant" else 25.0
 
-        env_kwargs = {"max_steps": max_steps} if max_steps is not None else {}
-        probe_env = make_env(env_name, **env_kwargs)
-        pinned_max_steps = probe_env.max_steps
-        probe_env.close()
+        sandbox = sandbox_config or SandboxConfig()
+        if env_name == "ant" and sandbox.backend == "local" and not sandbox.python_executable:
+            candidates = []
+            if os.environ.get("HLRUN_MUJOCO_PYTHON"):
+                candidates.append(Path(os.environ["HLRUN_MUJOCO_PYTHON"]))
+            candidates.append(Path.cwd() / ".venv-3d" / "bin" / "python")
+            candidates.append(SRC_ROOT.resolve().parent / ".venv-3d" / "bin" / "python")
+            found = next((Path(os.path.abspath(str(c))) for c in candidates if c and c.exists()), None)
+            if found is None:
+                raise ValueError(
+                    "MuJoCo Ant requires a Python interpreter with mujoco+numpy installed. Run: "
+                    "uv venv --python 3.12 .venv-3d && uv pip install --python .venv-3d/bin/python mujoco numpy"
+                )
+            sandbox.python_executable = str(found)
 
         seeds = seeds or list(DEFAULT_DEV_SEEDS)
         holdout_seeds = holdout_seeds if holdout_seeds is not None else list(DEFAULT_HOLDOUT_SEEDS)
@@ -215,11 +234,10 @@ class ExperimentManager:
             raise FileExistsError(f"Experiment directory already exists: {exp_dir}")
         (exp_dir / "runs").mkdir(parents=True)
 
-        template = Path(policy_dir) if policy_dir else self.default_template()
+        template = Path(policy_dir) if policy_dir else (self.default_template() if env_name == "breakout" else SRC_ROOT / "hlrun" / "templates" / "ant_policy")
         repo = PolicyRepo.init_from_template(exp_dir / "policy", template)
         repo.tag("v1")
 
-        sandbox = sandbox_config or SandboxConfig()
         manifest = {
             "experiment_id": exp_id,
             "environment": env_name,
@@ -657,7 +675,7 @@ class ExperimentManager:
                     st["repo"].export_snapshot(snap_dir, ref=None)
                     st["complexity"] = analyze_policy(snap_dir)
                     emit({"type": "branch_tests_start", "branch_index": st["branch_index"], "run_id": st["run_id"]})
-                    passed, feedback = run_tests_gate(SandboxExecutor(sandbox_config, cancel_event=cancel_event), snap_dir, st["run_dir"] / "tests")
+                    passed, feedback = run_tests_gate(SandboxExecutor(sandbox_config, cancel_event=cancel_event), snap_dir, st["run_dir"] / "tests", env_name=manifest["environment"])
                     st["tests_passed"] = passed
                     st["tests_feedback"] = feedback
                     emit({"type": "branch_tests_done", "branch_index": st["branch_index"], "run_id": st["run_id"], "passed": passed})

@@ -81,6 +81,7 @@ class BreakoutEnv(Environment):
         self.ball_vx = vx
         self.ball_vy = math.sqrt(max(4.0, speed * speed - vx * vx))
         self.bricks = self._make_bricks()
+        self._initial_bricks = [dict(b) for b in self.bricks]
         self.done = False
         self.termination_reason = None
         self.direction_flips = 0
@@ -235,6 +236,7 @@ class BreakoutEnv(Environment):
             "terminated": terminated,
             "truncated": truncated,
             "action_valid": action_valid,
+            "success": self.termination_reason == "cleared",
             "termination_reason": self.termination_reason,
             "info": info,
         }
@@ -248,6 +250,53 @@ class BreakoutEnv(Environment):
         canvas.circle(self.ball_x, self.ball_y, self.ball_radius, (255, 255, 255))
         canvas.rect(0, self.paddle_y + self.paddle_height + 8, self.width, 2, (60, 70, 90))
         return canvas.to_png()
+
+    def is_valid_action(self, action: Any) -> bool:
+        return isinstance(action, int) and not isinstance(action, bool) and action in (-1, 0, 1)
+
+    def sample_synthetic_observation(self, rng, index: int = 0) -> dict[str, Any]:
+        paddle_x = rng.uniform(0, 342)
+        return {
+            "ball_x": rng.uniform(-20, 420),
+            "ball_y": rng.uniform(0, 300),
+            "ball_vx": rng.uniform(-8, 8),
+            "ball_vy": rng.uniform(-8, 8),
+            "paddle_x": paddle_x,
+            "paddle_center": paddle_x + 29,
+            "paddle_width": 58,
+            "paddle_y": 278,
+            "width": 400,
+            "height": 300,
+            "bricks": [],
+            "bricks_remaining": 0 if index % 3 == 0 else 12,
+            "score": 0,
+            "step": index,
+        }
+
+    def trajectory_meta(self) -> dict[str, Any]:
+        return {
+            "view_kind": "2d",
+            "width": self.width,
+            "height": self.height,
+            "paddle_width": self.paddle_width,
+            "paddle_height": self.paddle_height,
+            "paddle_y": self.paddle_y,
+            "ball_radius": self.ball_radius,
+            "initial_bricks": [dict(b) for b in self._initial_bricks],
+        }
+
+    def extract_frame(self, observation: dict[str, Any]) -> dict[str, Any]:
+        alive = {(b["x"], b["y"]) for b in observation["bricks"]}
+        return {
+            "step": self.step_count,
+            "ball": [round(self.ball_x, 2), round(self.ball_y, 2)],
+            "paddle": round(self.paddle_x, 2),
+            "score": self.score,
+            "bricks": [
+                i for i, b in enumerate(self._initial_bricks)
+                if (b["x"], b["y"]) in alive
+            ],
+        }
 
     def close(self) -> None:
         self._closed = True

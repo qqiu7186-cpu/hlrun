@@ -76,7 +76,10 @@ class PolicyRepo:
         repo._git("config", "user.email", "controller@hlrun.local")
         (dest / ".gitignore").write_text("__pycache__/\n*.pyc\n", encoding="utf-8")
         # Force-add .gitignore so internal bookkeeping ignores bytecode.
-        repo._git("add", "-A", "-f", ".")
+        # Ensure bytecode caches are never committed into policy repositories.
+        for cache in dest.rglob("__pycache__"):
+            shutil.rmtree(cache, ignore_errors=True)
+        repo._git("add", "-A", ".")
         repo._git("commit", "-q", "-m", "v1: initial heuristic system")
         return repo
 

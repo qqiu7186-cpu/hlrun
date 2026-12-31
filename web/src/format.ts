@@ -28,6 +28,9 @@ export const REASON_LABELS: Record<string, string> = {
   unit_test_failed: '测试未通过',
   sandbox_error: '沙盒异常',
   cancelled: '已取消',
+  fallen: '摔倒倾覆',
+  insufficient_progress: '推进不足',
+  target_reached: '达标通关',
 };
 
 export function reasonLabel(r?: string | null): string {
@@ -36,9 +39,9 @@ export function reasonLabel(r?: string | null): string {
 }
 
 export function reasonClass(r?: string | null): string {
-  if (r === 'cleared') return 'tag-green';
-  if (r === 'missed_ball') return 'tag-red';
-  if (r === 'timeout') return 'tag-amber';
+  if (r === 'cleared' || r === 'target_reached') return 'tag-green';
+  if (r === 'missed_ball' || r === 'fallen') return 'tag-red';
+  if (r === 'timeout' || r === 'insufficient_progress') return 'tag-amber';
   return 'tag-slate';
 }
 

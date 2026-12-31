@@ -57,16 +57,19 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--src-root", required=True)
     parser.add_argument("--policy-dir", required=True)
+    parser.add_argument("--env", default="breakout")
     args = parser.parse_args()
     sys.path.insert(0, args.src_root)
 
     from hlrun.config import load_simple_yaml
+    from hlrun.envs import make_env
     from hlrun.worker import load_policy
 
     source_violations = audit_policy_sources(args.policy_dir)
     if source_violations:
         raise AssertionError("Policy source audit failed:\n  " + "\n  ".join(source_violations[:12]))
 
+    env = make_env(args.env)
     policy_dir = Path(args.policy_dir)
     config_file = policy_dir / "config.yaml"
     config = load_simple_yaml(config_file) if config_file.exists() else {}
@@ -76,27 +79,12 @@ def main() -> None:
 
     rng = random.Random(12345)
     for i in range(120):
-        paddle_x = rng.uniform(0, 342)
-        obs = {
-            "ball_x": rng.uniform(-20, 420),
-            "ball_y": rng.uniform(0, 300),
-            "ball_vx": rng.uniform(-8, 8),
-            "ball_vy": rng.uniform(-8, 8),
-            "paddle_x": paddle_x,
-            "paddle_center": paddle_x + 29,
-            "paddle_width": 58,
-            "paddle_y": 278,
-            "width": 400,
-            "height": 300,
-            "bricks": [],
-            "bricks_remaining": 0 if i % 3 == 0 else 12,
-            "score": 0,
-            "step": i,
-        }
+        obs = env.sample_synthetic_observation(rng, i)
         action = policy.act(obs)
-        if isinstance(action, bool) or action not in (-1, 0, 1):
-            raise AssertionError(f"Invalid action {action!r} on synthetic observation {i}")
-    print("contract_checks: OK (source audit clean; 120 synthetic observations)")
+        if not env.is_valid_action(action):
+            raise AssertionError(f"Invalid action {action!r} for env {args.env} on synthetic observation {i}")
+    env.close()
+    print(f"contract_checks: OK ({args.env}, source audit clean, 120 synthetic observations)")
 
 
 if __name__ == "__main__":

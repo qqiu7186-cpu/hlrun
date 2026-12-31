@@ -14,6 +14,8 @@ FAILURE_EXPLANATIONS = {
     "timeout": "Episode reached max_steps before clearing bricks. Inspect repetitive vertical corridors or non-brick loops.",
     "policy_error": "Policy raised an exception. Read the traceback summary and fix defensive checks.",
     "unit_test_failed": "Unit or platform contract tests failed. Fix contract violations before tuning score.",
+    "fallen": "Robot torso fell or tipped over. Inspect leg phase coordination, stance support width and excessive torque/stiffness driving oscillations.",
+    "insufficient_progress": "Robot stayed upright but failed to reach target forward distance. Inspect stride amplitude, foot slip and anti-phase leg coordination.",
     "sandbox_error": "Process crashed or failed outside policy logic.",
 }
 
@@ -131,8 +133,8 @@ def build_evidence(
     evidence = {
         "schema_version": 1,
         "environment": {
-            "name": parent_run.get("environment", "breakout") if isinstance(parent_run.get("environment"), str) else "breakout",
-            "observation_contract": "act(observation: dict) -> int in {-1, 0, 1}; reset() takes NO seed argument",
+            "name": parent_exp.get("environment", "breakout"),
+            "observation_contract": (parent_exp.get("action_contract") or "act(observation: dict) -> int in {-1, 0, 1}") + "; reset() takes NO seed argument",
             "manifest_note": "Physics, max_steps, scoring and holdout/audit seeds are owned by the platform and pinned.",
         },
         "parent": {

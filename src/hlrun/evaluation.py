@@ -96,7 +96,7 @@ def evaluate_policy(
     else:
         test_outcomes = [
             sandbox.run_policy_tests(policy_snapshot, run_dir / "tests"),
-            sandbox.run_contract_checks(policy_snapshot, run_dir / "tests"),
+            sandbox.run_contract_checks(policy_snapshot, run_dir / "tests", env_name=env_name),
         ]
     tests_passed = bool(test_outcomes) and all(t.returncode == 0 and not t.timed_out for t in test_outcomes)
     tests_timed_out = any(t.timed_out for t in test_outcomes) or (cancel_event is not None and cancel_event.is_set())
@@ -113,7 +113,10 @@ def evaluate_policy(
             cancelled_here = True
         else:
             summary = None
-            outcome = sandbox.run_episode(policy_snapshot, seed, ep_raw, logs_dir, env_name=env_name)
+            outcome = sandbox.run_episode(
+            policy_snapshot, seed, ep_raw, logs_dir,
+            env_name=env_name, domain_shift=(split in ("holdout", "audit")),
+        )
             cancelled_here = outcome.cancelled
         result_path = ep_raw / "episode_result.json"
         safe_result = (
@@ -212,6 +215,8 @@ def evaluate_policy(
         "environment": env_name,
         "split": split,
         "seeds": list(seeds),
+        "action_contract": next((ep.get("action_spec") for ep in episodes if ep.get("action_spec")), ""),
+        "domain_shift_applied": split in ("holdout", "audit"),
         **metrics,
         "tests_passed": tests_passed,
         "previous_run_id": previous_run_id,

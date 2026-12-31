@@ -378,6 +378,11 @@ class DemoAgent(AgentClient):
     """
 
     def propose(self, evidence: dict[str, Any], repo_path: Path, branch_index: int = 0) -> StructuredChange:
+        env_name = (evidence.get("environment") or {}).get("name", "breakout")
+        if env_name == "ant":
+            from .ant_agent import AntDemoAgent
+
+            return AntDemoAgent().propose(evidence, repo_path, branch_index=branch_index)
         controller_path = repo_path / "controller.py"
         config_path = repo_path / "config.yaml"
         controller = controller_path.read_text(encoding="utf-8")

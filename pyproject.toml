@@ -25,6 +25,7 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = []
+mujoco = ["mujoco>=3.2", "numpy>=1.26"]
 
 [project.scripts]
 hlrun = "hlrun.cli:main"
@@ -37,6 +38,11 @@ hlrun = [
     "templates/default_policy/*.py",
     "templates/default_policy/*.yaml",
     "templates/default_policy/tests/*.py",
+    "templates/ant_policy/*.py",
+    "templates/ant_policy/*.yaml",
+    "templates/ant_policy/tests/*.py",
+    "assets/mujoco/*.xml",
+    "assets/mujoco/LICENSE*",
     "web_static/index.html",
     "web_static/assets/*",
 ]
