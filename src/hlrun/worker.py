@@ -126,7 +126,7 @@ def run_episode(
         "seed": seed,
         "environment": env_name,
         "termination_reason": termination_reason,
-        "score": env.score,
+        "score": getattr(env, "score", observation.get("score", 0) if isinstance(observation, dict) else 0),
         "domain_shift_eval": domain_shift,
         **traj_meta,
         "frames": sampled_frames,
@@ -136,8 +136,8 @@ def run_episode(
     bricks_cleared = (initial_bricks_count - min_remaining) if (initial_bricks_count is not None and min_remaining is not None) else 0
     summary = {
         "seed": seed,
-        "score": env.score,
-        "steps": env.step_count,
+        "score": getattr(env, "score", observation.get("score", 0) if isinstance(observation, dict) else 0),
+        "steps": int(getattr(env, "step_count", observation.get("step", 0) if isinstance(observation, dict) else 0)),
         "duration_sec": round(duration, 4),
         "policy_time_ms_mean": round(policy_time_total * 1000 / max(1, policy_calls), 4),
         "policy_time_ms_max": round(policy_time_max * 1000, 4),
@@ -150,6 +150,7 @@ def run_episode(
         "bricks_cleared": bricks_cleared,
         "total_bricks": initial_bricks_count or 0,
         "action_spec": env.action_contract_text(),
+        "kpis": env.episode_kpis(),
         "error": error_text,
         "events": events[-40:],
         "final_png": str(final_png),

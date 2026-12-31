@@ -97,6 +97,7 @@ def build_parser() -> argparse.ArgumentParser:
     create.add_argument("--max-env-steps", type=int, default=10_000_000)
     create.add_argument("--max-api-cost-usd", type=float, default=None)
     create.add_argument("--max-workers", type=int, default=4)
+    create.add_argument("--constraints", default=None, help="JSON dict of hard business constraints")
 
     def _create(args):
         mgr = ExperimentManager(args.root)
@@ -117,6 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
             max_api_cost_usd=args.max_api_cost_usd,
             max_workers=args.max_workers,
             experiment_id=args.name,
+            constraints=json.loads(args.constraints) if args.constraints else None,
         )
         reports = write_reports(res["experiment_dir"])
         res["reports"] = reports
@@ -180,10 +182,14 @@ def build_parser() -> argparse.ArgumentParser:
     imp = agent_sub.add_parser("improve", help="Run evidence -> proposal -> test/eval gate -> version evolution")
     imp.add_argument("experiment", nargs="?", default="latest")
     imp.add_argument("--max-iterations", type=int, default=5)
-    imp.add_argument("--agent", choices=["demo", "command", "session"], default=None, help="demo (offline pipeline fixture), command (headless CLI agent), or session (external coding-agent session bridge)")
+    imp.add_argument("--agent", choices=["demo", "command", "session", "api"], default=None, help="demo (offline pipeline fixture), command (headless CLI agent), or session (external coding-agent session bridge)")
     imp.add_argument("--command", default=None, help="Headless coding agent command; prompt is piped via stdin. E.g. 'claude -p' or 'codex exec -'")
     imp.add_argument("--session-dir", default=None, help="Bridge directory for external session-based coding agents (--agent session)")
     imp.add_argument("--session-timeout-sec", type=float, default=1800.0)
+    imp.add_argument("--api-model", default="deepseek-chat", help="Model name for --agent api (e.g. deepseek-chat, gpt-4o-mini, qwen-plus)")
+    imp.add_argument("--api-base-url", default=None, help="OpenAI-compatible base URL (e.g. https://api.deepseek.com/v1 or http://localhost:11434/v1)")
+    imp.add_argument("--api-key-env", default="OPENAI_API_KEY", help="Environment variable name holding the API key")
+    imp.add_argument("--constraints", default=None, help="JSON dict of hard constraint rules, e.g. '{\"kpi_on_time_rate\": \">=0.5\"}'")
     imp.add_argument("--agent-timeout-sec", type=float, default=900.0)
     imp.add_argument("--branches", type=int, default=1, help="Parallel competing hypotheses per iteration")
     imp.add_argument("--parent-strategy", choices=["best", "score_child_prop", "random"], default="best")
@@ -192,7 +198,10 @@ def build_parser() -> argparse.ArgumentParser:
     imp.add_argument("--smoke-seeds", type=int, default=0, help="Optional cheap smoke-stage seed count before full dev eval")
 
     def _improve(args):
-        if args.agent == "session":
+        if args.agent == "api":
+            from .openai_agent import OpenAICompatAgent
+            client = OpenAICompatAgent(model=args.api_model, base_url=args.api_base_url, api_key_env=args.api_key_env)
+        elif args.agent == "session":
             from pathlib import Path as _Path
             from .session_agent import ExternalSessionAgent
             sdir = args.session_dir or str(_Path(args.root).resolve() / "hl_sessions" / f"session-{int(time.time())}")
@@ -218,6 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
             str(exp_dir), agent_client=client, max_iterations=args.max_iterations,
             branches=args.branches, parent_strategy=args.parent_strategy,
             sandbox_config=sandbox_override, smoke_seeds_count=args.smoke_seeds,
+            constraints=json.loads(args.constraints) if args.constraints else None,
         )
         res["reports"] = write_reports(exp_dir)
         _print(res, True)

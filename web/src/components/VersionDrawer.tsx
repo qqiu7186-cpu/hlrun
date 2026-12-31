@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { apiGet, apiPost } from '../api';
 import { ExperimentDetail, RunRow, VersionDetail } from '../types';
-import { changeLabel, fmt, fmtPct, reasonLabel } from '../format';
+import { changeLabel, fmt, fmtKpi, fmtPct, KPI_LABELS, reasonLabel } from '../format';
 import { navigate } from '../router';
 import { DiffView } from './DiffView';
 import { FailureBars } from './Charts';
@@ -125,6 +125,11 @@ export function VersionDrawer({
               {vd?.holdout && (
                 <div className="holdout-detail-box mt-sm text-xs">
                   🔒 <b>封存 Holdout（仅操作员可见，从未发给 Agent）：</b>均分 {fmt(vd.holdout.score_mean)} · 成功率 {fmtPct(vd.holdout.success_rate)} · std {fmt(vd.holdout.score_std)}
+                </div>
+              )}
+              {run.kpis && Object.keys(run.kpis).length > 0 && (
+                <div className="mt-sm mb-xs flex-center wrap gap-sm text-xs">
+                  {Object.entries(run.kpis).slice(0, 5).map(([k, v]) => <span key={k}><span className="muted">{KPI_LABELS[k] || k}:</span> <b className="mono">{fmtKpi(k, Number(v))}</b></span>)}
                 </div>
               )}
               <div className="mt-sm">

@@ -1,0 +1,7 @@
+# Dispatching rule parameters (read by build_policy in controller.py)
+rule_mode: fifo
+switchover_penalty: 1.2
+priority_weight: 3.0
+duration_weight: 1.0
+tardiness_weight: 1.0
+slack_factor: 1.0

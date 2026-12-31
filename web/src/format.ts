@@ -57,6 +57,23 @@ export function changeLabel(c?: string): string {
   return CHANGE_LABELS[c || ''] || c || '—';
 }
 
+export const KPI_LABELS: Record<string, string> = {
+  on_time_rate: '准时交付率',
+  avg_tardiness: '平均延期',
+  completed_jobs: '完工单数',
+  setups: '换线次数',
+  setup_cost: '换线成本',
+  illegal_actions: '非法动作',
+  fill_rate: '需求履约率',
+  stockout_units: '缺货件数',
+  holding_cost: '库存持有成本',
+};
+
+export function fmtKpi(key: string, v: number): string {
+  if (key.includes('rate')) return `${(v * 100).toFixed(1)}%`;
+  return Math.abs(v) >= 1000 ? v.toLocaleString(undefined, { maximumFractionDigits: 0 }) : v.toFixed(1);
+}
+
 export function statusBadge(status: string): { label: string; cls: string } {
   switch (status) {
     case 'running':

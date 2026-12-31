@@ -84,6 +84,7 @@ class JobManager:
         self._active_exp_keys: set[str] = set()
         self._job_exp_key: dict[str, str] = {}
         self._subscribers: list[queue.Queue] = []
+        self._runtime_secrets: dict[str, str | None] = {}
         self._stopping = threading.Event()
         self._load_from_disk()
         self._dispatcher = threading.Thread(target=self._dispatch_loop, name="hlrun-dispatcher", daemon=True)
@@ -232,6 +233,7 @@ class JobManager:
     # ------------------------------------------------------------------
     def submit(self, kind: str, label: str, experiment_ref: str | None = None, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = dict(params or {})
+        runtime_api_key = params.pop("api_key", None)
         exp_key = None
         experiment_id = None
         if kind in ("improve", "evaluate"):
@@ -270,6 +272,8 @@ class JobManager:
         with self._lock:
             self._jobs[job_id] = job
             self._cancel_events[job_id] = cancel_event
+            if runtime_api_key:
+                self._runtime_secrets[job_id] = runtime_api_key
             self._job_exp_key[job_id] = exp_key
             self._pending.append(job_id)
             self._save(job)
@@ -413,8 +417,22 @@ class JobManager:
             else:
                 time.sleep(0.1)
 
-    def _build_client(self, params: dict[str, Any]):
+    def _build_client(self, params: dict[str, Any], job_id: str | None = None):
         agent_kind = params.get("agent", "demo")
+        if agent_kind == "api":
+            from ..openai_agent import OpenAICompatAgent
+            secret_key = self._runtime_secrets.get(job_id) if job_id else None
+            return OpenAICompatAgent(
+                model=params.get("api_model") or "deepseek-chat",
+                base_url=params.get("api_base_url") or None,
+                api_key=secret_key,
+                api_key_env=params.get("api_key_env") or "OPENAI_API_KEY",
+                temperature=float(params.get("api_temperature", 0.4)),
+                timeout_sec=float(params.get("api_timeout_sec", 300.0)),
+                input_price_per_1m=params.get("input_price_per_1m"),
+                output_price_per_1m=params.get("output_price_per_1m"),
+                max_test_repairs=int(params.get("max_test_repairs", 1)),
+            )
         if agent_kind == "session":
             from ..session_agent import ExternalSessionAgent
             sdir = params.get("session_dir") or str(self.mgr.root / "hl_sessions" / f"job-{int(time.time())}")
@@ -484,15 +502,16 @@ class JobManager:
                         audit_seeds=create_params.get("audit_seeds"),
                         sandbox_config=sandbox_override or SandboxConfig(**(create_params.get("sandbox_config") or {})),
                         max_steps=create_params.get("max_steps"),
-                        min_mean_delta=float(create_params.get("min_mean_delta", 2.0)),
+                        min_mean_delta=create_params.get("min_mean_delta"),
                         std_penalty=float(create_params.get("std_penalty", 0.0)),
-                        max_worst_regression=float(create_params.get("max_worst_regression", 0.0)),
-                        max_holdout_regression=float(create_params.get("max_holdout_regression", 25.0)),
+                        max_worst_regression=create_params.get("max_worst_regression"),
+                        max_holdout_regression=create_params.get("max_holdout_regression"),
                         check_holdout=not create_params.get("disable_holdout", False),
                         max_env_steps=int(create_params.get("max_env_steps") or 10_000_000),
                         max_api_cost_usd=create_params.get("max_api_cost_usd"),
                         max_workers=int(create_params.get("max_workers", 4)),
                         experiment_id=create_params.get("name") or None,
+                        constraints=create_params.get("constraints"),
                         progress_callback=progress_cb,
                         cancel_event=cancel_event,
                     )
@@ -513,7 +532,7 @@ class JobManager:
 
                 max_iterations = int(params.get("max_iterations", 0))
                 if max_iterations > 0:
-                    client = self._build_client(params)
+                    client = self._build_client(params, job_id=job_id)
                     result = self.mgr.improve(
                         str(exp_dir_for_cleanup), agent_client=client,
                         max_iterations=max_iterations,
@@ -522,6 +541,7 @@ class JobManager:
                         sandbox_config=sandbox_override,
                         smoke_seeds_count=int(params.get("smoke_seeds", 0)),
                         progress_callback=progress_cb, cancel_event=cancel_event,
+                        constraints=(params.get("constraints") if params.get("constraints") is not None else None),
                     )
                 else:
                     result = {"stop_reason": "baseline_only", "champion_version": "v1", "iterations_run": 0, "total_environment_steps": 0, "total_api_cost_usd": 0.0}
@@ -536,7 +556,7 @@ class JobManager:
             elif kind == "improve":
                 exp_dir = self.mgr.resolve_experiment(job["experiment_id"])
                 exp_dir_for_cleanup = exp_dir
-                client = self._build_client(params)
+                client = self._build_client(params, job_id=job_id)
                 result = self.mgr.improve(
                     str(exp_dir), agent_client=client,
                     max_iterations=int(params.get("max_iterations", 3)),
@@ -545,6 +565,7 @@ class JobManager:
                     sandbox_config=sandbox_override,
                     smoke_seeds_count=int(params.get("smoke_seeds", 0)),
                     progress_callback=progress_cb, cancel_event=cancel_event,
+                    constraints=(params.get("constraints") if params.get("constraints") is not None else None),
                 )
                 write_reports(exp_dir)
                 job["result"] = result
@@ -583,6 +604,8 @@ class JobManager:
             job["error"] = f"{type(exc).__name__}: {exc}"
             self._set_status(job, "failed", finished_at=_now(), duration_sec=round(time.monotonic() - started, 3), message=f"任务异常：{job['error'][:200]}", resumable=bool(job.get("experiment_id")))
         finally:
+            with self._lock:
+                self._runtime_secrets.pop(job_id, None)
             if exp_dir_for_cleanup and (exp_dir_for_cleanup / "policy" / ".git").exists():
                 try:
                     PolicyRepo(exp_dir_for_cleanup / "policy").checkout_ref("champion")

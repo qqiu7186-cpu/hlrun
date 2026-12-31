@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiGet, apiPost } from '../api';
 import { CompareDetail, ExperimentDetail, Job, RunRow } from '../types';
-import { changeLabel, fmt, fmtCompact, fmtPct, fmtSigned, reasonLabel, statusBadge } from '../format';
+import { changeLabel, fmt, fmtCompact, fmtKpi, fmtPct, fmtSigned, KPI_LABELS, reasonLabel, statusBadge } from '../format';
 import { navigate } from '../router';
 import { useStore } from '../store';
 import { ScoreCurve, FailureBars } from '../components/Charts';
@@ -45,7 +45,11 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
   // Improve form state
   const [impMaxIter, setImpMaxIter] = useState(3);
   const [impBranches, setImpBranches] = useState(1);
-  const [impAgent, setImpAgent] = useState<'demo' | 'command'>('demo');
+  const [impAgent, setImpAgent] = useState<'demo' | 'command' | 'api' | 'session'>('api');
+  const [impApiModel, setImpApiModel] = useState('deepseek-chat');
+  const [impApiBaseUrl, setImpApiBaseUrl] = useState('https://api.deepseek.com/v1');
+  const [impApiKeyEnv, setImpApiKeyEnv] = useState('DEEPSEEK_API_KEY');
+  const [impApiKey, setImpApiKey] = useState('');
   const [impCommand, setImpCommand] = useState('claude -p --output-format json --permission-mode acceptEdits');
   const [impStrategy, setImpStrategy] = useState('best');
   const [impSmoke, setImpSmoke] = useState(0);
@@ -154,6 +158,8 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
 
   const s = detail.summary;
   const champ = s.champion;
+  const champFullRun = detail.runs.find((r) => r.policy_version === s.champion_version) || detail.runs[detail.runs.length - 1];
+  const champKpis = champFullRun?.kpis || {};
   const base = s.baseline;
   const delta = (champ?.score_mean ?? 0) - (base?.score_mean ?? 0);
   const evaluatedRuns = detail.runs.filter((r) => r.tests_passed !== null);
@@ -168,6 +174,8 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
         branches: impBranches,
         agent: impAgent,
         command: impCommand,
+        api_model: impApiModel, api_base_url: impApiBaseUrl, api_key_env: impApiKeyEnv,
+        api_key: impApiKey || undefined,
         parent_strategy: impStrategy,
         smoke_seeds: impSmoke,
         sandbox: impSandbox || undefined,
@@ -239,6 +247,22 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
             <div className="stat-card"><div className="muted text-xs">单测 / 契约测试通过率</div><div className="stat-value">{passRate !== null ? fmtPct(passRate) : '—'}</div><div className="muted text-xs">统计 {evaluatedRuns.length} 次候选测试</div></div>
           </div>
 
+          {Object.keys(champKpis).length > 0 && (
+            <div className="panel mt-md">
+              <div className="flex-between wrap gap-xs mb-sm">
+                <h2 className="panel-title mb-0">Champion 业务运营指标（dev 固定种子）</h2>
+                <span className="text-xs muted">约束门禁在 dev 与隐藏旺季留出集同时生效</span>
+              </div>
+              <div className="flex-center wrap gap-md">
+                {Object.entries(champKpis).map(([k, v]) => (
+                  <div key={k} className="text-sm">
+                    <span className="muted">{KPI_LABELS[k] || k}：</span>
+                    <b className="mono text-ink">{fmtKpi(k, Number(v))}</b>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="two-one-grid mt-md">
             <div className="panel">
               <div className="flex-between mb-sm">
@@ -252,7 +276,7 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
               />
             </div>
             <div className="panel">
-              <h2 className="panel-title">当前主要问题（Champion）</h2>
+              <h2 className="panel-title">{s.environment === 'dispatch' || detail.runs.some(r => r.kpis && Object.keys(r.kpis).length) ? '业务 KPI 与当前瓶颈' : '当前主要问题（Champion）'}</h2>
               <FailureBars reasons={champ?.failure_reasons || {}} />
               {topFailure && (
                 <div className="info-box text-xs mt-md">
@@ -412,9 +436,23 @@ export function ExperimentDetailPage({ expId, params }: { expId: string; params:
               <h2 className="panel-title">提交新进化任务</h2>
               <p className="muted text-xs mt-xs">任务进入后台队列异步执行；同一实验的其他任务会排队等待，不会并发污染 Git 仓库。可随时取消。</p>
               <div className="seg-group mb-sm">
-                <button className={`seg-btn ${impAgent === 'demo' ? 'active' : ''}`} onClick={() => setImpAgent('demo')}>内置 DemoAgent</button>
-                <button className={`seg-btn ${impAgent === 'command' ? 'active' : ''}`} onClick={() => setImpAgent('command')}>外部 Coding Agent</button>
+                <button className={`seg-btn ${impAgent === 'api' ? 'active' : ''}`} onClick={() => setImpAgent('api')}>模型 API 直连</button>
+                <button className={`seg-btn ${impAgent === 'command' ? 'active' : ''}`} onClick={() => setImpAgent('command')}>外部 Coding Agent CLI</button>
+                <button className={`seg-btn ${impAgent === 'session' ? 'active' : ''}`} onClick={() => setImpAgent('session')}>外部会话桥</button>
+                <button className={`seg-btn ${impAgent === 'demo' ? 'active' : ''}`} onClick={() => setImpAgent('demo')}>自检夹具 (Demo)</button>
               </div>
+              {impAgent === 'api' && (
+                <div className="form-row mb-sm">
+                  <label>模型名称 / Base URL / 密钥环境变量（或临时密钥）</label>
+                  <div className="three-col-form mb-xs">
+                    <input value={impApiModel} onChange={(e) => setImpApiModel(e.target.value)} placeholder="deepseek-chat" />
+                    <input value={impApiBaseUrl} onChange={(e) => setImpApiBaseUrl(e.target.value)} placeholder="https://api.deepseek.com/v1" />
+                    <input value={impApiKeyEnv} onChange={(e) => setImpApiKeyEnv(e.target.value)} placeholder="DEEPSEEK_API_KEY" />
+                  </div>
+                  <input type="password" value={impApiKey} onChange={(e) => setImpApiKey(e.target.value)} placeholder="可选：临时 API 密钥（不填则用环境变量）" autoComplete="off" />
+                </div>
+              )}
+              {impAgent === 'session' && <div className="info-box text-xs mb-sm">会话桥模式下平台会在服务端状态目录的 <code>hl_sessions/job-*</code> 下写好本轮 TASK.md 与证据文件，并把结果展示在下方实时日志。外部 Coding Agent 按说明提交 proposal 后平台自动接续评估。</div>}
               {impAgent === 'command' && (
                 <div className="form-row mb-sm">
                   <label>Agent 命令（stdin 接收 prompt）</label>

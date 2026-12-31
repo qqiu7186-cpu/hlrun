@@ -116,6 +116,7 @@ def build_evidence(
         "bricks_cleared_mean": parent_exp.get("bricks_cleared_mean"),
         "policy_time_ms_mean": parent_exp.get("policy_time_ms_mean"),
         "failure_reasons": parent_run.get("failure_reasons"),
+        "business_kpis": parent_exp.get("kpis", {}),
         "tests_passed": parent_run.get("tests_passed"),
         "complexity": {
             "score": parent_run.get("complexity_score"),
@@ -163,6 +164,7 @@ def build_evidence(
             "patterns": ["tests/test_*.py (regression tests)", "tests/probe_*.py (diagnostic probe scripts)", "new root-level *.py modules", "memory.md (cross-round explicit memory)"],
             "forbidden_patterns": list(FORBIDDEN_PATTERNS),
         },
+        "business_hard_constraints": evidence_constraints(baseline_run, ledger),
         "rules": [
             "Edit files directly in the repository working directory, then return the required JSON proposal.",
             "Only touch allowed files; scoring, environment physics, max_steps, holdout seeds and platform code are off-limits.",
@@ -238,3 +240,21 @@ def _combined_memory(repo_path: Path, probe_history: list[dict]) -> str:
     else:
         combined = base
     return combined if len(combined) <= 6000 else combined[:2000] + "\n...[memory 超长已截断，请压缩]...\n" + combined[-3900:]
+
+
+def evidence_constraints(baseline_run: dict, ledger) -> list[str]:
+    out = ["硬业务约束必须同时满足（违反即一票否决回滚），同时注意隐藏留出集也会校验约束，不要牺牲泛化去钻 dev 漏洞。"]
+    # Pull constraint strings from manifest via experiment dir sibling of ledger
+    manifest_path = ledger.root / "manifest.json"
+    if manifest_path.exists():
+        try:
+            import json as _json
+            m = _json.loads(manifest_path.read_text(encoding="utf-8"))
+            c = m.get("constraints") or {}
+            if c:
+                out.append("当前硬性约束列表: " + ", ".join(str(k) for k in c.keys()))
+            else:
+                out.append("当前实验未配置额外硬约束；但失败原因（deadline_misses / fallen / missed_ball / timeout）应尽量减少。")
+        except Exception:
+            pass
+    return out

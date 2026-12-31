@@ -191,19 +191,25 @@ class ExperimentManager:
         experiment_id: str | None = None,
         progress_callback=None,
         cancel_event=None,
+        constraints: dict[str, Any] | None = None,
+        name: str | None = None,
     ) -> dict[str, Any]:
         if env_name == "mujoco_ant":
             env_name = "ant"
-        if env_name not in ("breakout", "ant"):
-            raise ValueError(f"Built-in environment supports 'breakout' and 'ant' (got {env_name!r}). See docs for custom Environment adapters.")
+        is_custom_env = ":" in env_name
+        if env_name not in ("breakout", "ant", "dispatch") and not is_custom_env:
+            raise ValueError(f"Built-in environments: 'breakout', 'ant', 'dispatch'. For custom: '/abs/env.py:EnvClass' (got {env_name!r}).")
+        if is_custom_env:
+            from .envs import load_custom_env_class
+            load_custom_env_class(env_name)  # validate importable subclass early
         env_max_steps = max_steps if max_steps is not None else (3600 if env_name == "breakout" else 400)
         pinned_max_steps = int(env_max_steps)
         if min_mean_delta is None:
-            min_mean_delta = 5.0 if env_name == "ant" else 2.0
+            min_mean_delta = 500.0 if env_name == "dispatch" else (5.0 if env_name == "ant" else 2.0)
         if max_worst_regression is None:
-            max_worst_regression = 0.0
+            max_worst_regression = -2000.0 if env_name == "dispatch" else 0.0
         if max_holdout_regression is None:
-            max_holdout_regression = 80.0 if env_name == "ant" else 25.0
+            max_holdout_regression = 8000.0 if env_name == "dispatch" else (80.0 if env_name == "ant" else 25.0)
 
         sandbox = sandbox_config or SandboxConfig()
         if env_name == "ant" and sandbox.backend == "local" and not sandbox.python_executable:
@@ -227,20 +233,31 @@ class ExperimentManager:
         if overlap:
             raise ValueError(f"dev, holdout and audit seeds must be disjoint; overlap: {sorted(overlap)}")
 
-        exp_id = experiment_id or datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{env_name}"
+        exp_id = experiment_id or name or datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{re.sub(r'[^A-Za-z0-9_-]', '', env_name)[-12:]}"
         exp_id = re.sub(r"[^A-Za-z0-9_.-]", "-", exp_id)
         exp_dir = self.experiments_root / exp_id
         if exp_dir.exists():
             raise FileExistsError(f"Experiment directory already exists: {exp_dir}")
         (exp_dir / "runs").mkdir(parents=True)
 
-        template = Path(policy_dir) if policy_dir else (self.default_template() if env_name == "breakout" else SRC_ROOT / "hlrun" / "templates" / "ant_policy")
+        if policy_dir:
+            template = Path(policy_dir)
+        elif env_name == "breakout":
+            template = self.default_template("breakout")
+        elif env_name == "ant":
+            template = self.default_template("ant")
+        elif env_name == "dispatch":
+            template = SRC_ROOT / "hlrun" / "templates" / "dispatch_policy"
+        else:
+            # Custom env: default to dispatch-style action-index controller template unless policy_dir provided.
+            template = SRC_ROOT / "hlrun" / "templates" / "dispatch_policy"
         repo = PolicyRepo.init_from_template(exp_dir / "policy", template)
         repo.tag("v1")
 
         manifest = {
             "experiment_id": exp_id,
             "environment": env_name,
+            "constraints": constraints or {},
             "created_at": datetime.now().isoformat(timespec="seconds"),
             "seeds": list(seeds),
             "holdout_seeds": list(holdout_seeds),
@@ -396,6 +413,8 @@ class ExperimentManager:
             "experiment_json": str(run_dir / "experiment.json"),
             "proposal": proposal or {},
             "cost_usd": cost_usd,
+            "kpis": result.get("kpis", {}),
+            "constraint_violations": result.get("constraint_violations", []),
         }
 
     def run_evaluation(
@@ -500,6 +519,7 @@ class ExperimentManager:
         smoke_seeds_count: int = 0,
         progress_callback=None,
         cancel_event=None,
+        constraints: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         def emit(payload: dict[str, Any]) -> None:
             if progress_callback is not None:
@@ -513,6 +533,9 @@ class ExperimentManager:
 
         exp_dir = self.resolve_experiment(exp_ref)
         manifest = self._load_manifest(exp_dir)
+        if constraints is not None:
+            manifest["constraints"] = constraints
+            self._write_manifest(exp_dir, manifest)
         thresholds = manifest["thresholds"]
         budgets = manifest["budgets"]
         ledger = Ledger(exp_dir)
@@ -739,7 +762,7 @@ class ExperimentManager:
                         env_name=manifest["environment"], split="dev", sandbox_config=sandbox_config,
                         max_workers=inner_workers, baseline=baseline_exp, previous_run_id=parent["run_id"],
                         progress_callback=lambda ev: emit({**ev, "branch_index": st["branch_index"], "candidate_run_id": st["run_id"]}),
-                        cancel_event=cancel_event,
+                        cancel_event=cancel_event, constraints=manifest.get("constraints") or None,
                     )
                     if not st["eval"].get("cancelled"):
                         self._score_dev_gate(st, parent, thresholds)
@@ -791,7 +814,11 @@ class ExperimentManager:
                         drop = float(cand_holdout["score_mean"]) - float(parent_holdout["score_mean"])
                         limit = -abs(float(thresholds.get("max_holdout_regression", 25.0)))
                         holdout_ok = drop >= limit
-                        holdout_reason = "sealed holdout gate passed" if holdout_ok else "sealed holdout regression exceeded tolerance"
+                        # Hard constraints ALSO apply on sealed holdout domain shift (never disclosed in numbers, only pass/fail)
+                        h_viol = cand_holdout.get("constraint_violations") or []
+                        if holdout_ok and h_viol:
+                            holdout_ok = False
+                            holdout_reason = "sealed holdout hard business constraint violated (candidate overfit to dev)"
 
                     if holdout_ok:
                         winner = best_dev
@@ -934,6 +961,8 @@ class ExperimentManager:
         parent_worst = float(parent.get("score_worst") or 0.0)
         change_type = st["proposal"]["change_type"]
         reasons: list[str] = []
+        for cv in (ev.get("constraint_violations") or []):
+            reasons.append(f"hard constraint violated: {cv}")
 
         worst_tol = abs(float(thresholds.get("max_worst_regression", 0.0)))
         if float(ev["score_worst"]) < parent_worst - worst_tol:

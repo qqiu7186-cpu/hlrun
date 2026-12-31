@@ -9,7 +9,9 @@ const FILE_ORDER = ['policy.py', 'controller.py', 'state_detector.py', 'config.y
 
 export function NewExperimentPage() {
   const [tpl, setTpl] = useState<TemplateData | null>(null);
-  const [env, setEnv] = useState<'breakout' | 'ant'>('breakout');
+  const [env, setEnv] = useState<'breakout' | 'ant' | 'dispatch' | 'custom'>('dispatch');
+  const [customEnvSpec, setCustomEnvSpec] = useState('/Users/qyz/xysxx/examples/custom_env_plugin.py:InventoryReplenishmentEnv');
+  const [constraintsText, setConstraintsText] = useState('{"kpi_on_time_rate": ">=0.35", "illegal_actions": "<=0"}');
   const [name, setName] = useState('');
   const [seeds, setSeeds] = useState('1..10');
   const [holdoutSeeds, setHoldoutSeeds] = useState('1000..1009');
@@ -24,7 +26,11 @@ export function NewExperimentPage() {
   const [image, setImage] = useState('python:3.12-slim');
   const [maxWorkers, setMaxWorkers] = useState(4);
 
-  const [agent, setAgent] = useState<'demo' | 'command' | 'session'>('demo');
+  const [agent, setAgent] = useState<'demo' | 'command' | 'session' | 'api'>('api');
+  const [apiBaseUrl, setApiBaseUrl] = useState('https://api.deepseek.com/v1');
+  const [apiModel, setApiModel] = useState('deepseek-chat');
+  const [apiKeyEnv, setApiKeyEnv] = useState('DEEPSEEK_API_KEY');
+  const [apiKey, setApiKey] = useState('');
   const [command, setCommand] = useState('claude -p --output-format json --permission-mode acceptEdits');
   const [maxIterations, setMaxIterations] = useState(3);
   const [branches, setBranches] = useState(1);
@@ -44,17 +50,37 @@ export function NewExperimentPage() {
   const [autoJump, setAutoJump] = useState(true);
 
   useEffect(() => {
-    apiGet<TemplateData>(`/api/template?env=${env}`).then((t) => {
+    const apiEnv = (env === 'ant' || env === 'breakout') ? env : 'dispatch';
+    apiGet<TemplateData>(`/api/template?env=${apiEnv}`).then((t) => {
       setTpl(t);
       setFiles(t.files);
     }).catch((e) => setError(e.message));
   }, [env]);
 
-  const selectEnv = (next: 'breakout' | 'ant') => {
+  const selectEnv = (next: 'breakout' | 'ant' | 'dispatch' | 'custom') => {
     setEnv(next);
-    setPolicyMode('template');
-    setMinMeanDelta(next === 'ant' ? 5 : 2);
-    setMaxHoldoutRegression(next === 'ant' ? 80 : 25);
+    setPolicyMode(next === 'custom' ? 'template' : 'template');
+    if (next === 'ant') {
+      setMinMeanDelta(5); setMaxHoldoutRegression(80); setMaxWorstRegression(0);
+      setConstraintsText('{"illegal_actions": "<=0"}');
+    } else if (next === 'dispatch') {
+      setMinMeanDelta(500); setMaxHoldoutRegression(8000); setMaxWorstRegression(-2000);
+      setConstraintsText('{"kpi_on_time_rate": ">=0.35", "illegal_actions": "<=0"}');
+    } else if (next === 'custom') {
+      setMinMeanDelta(50); setMaxHoldoutRegression(5000); setMaxWorstRegression(-50000);
+      setConstraintsText('{"kpi_fill_rate": ">=0.8"}');
+    } else {
+      setMinMeanDelta(2); setMaxHoldoutRegression(25); setMaxWorstRegression(0);
+      setConstraintsText('{"illegal_actions": "<=0"}');
+    }
+  };
+
+  const applyApiProvider = (kind: 'deepseek' | 'openai' | 'qwen' | 'ollama') => {
+    setAgent('api');
+    if (kind === 'deepseek') { setApiBaseUrl('https://api.deepseek.com/v1'); setApiModel('deepseek-chat'); setApiKeyEnv('DEEPSEEK_API_KEY'); }
+    if (kind === 'openai') { setApiBaseUrl('https://api.openai.com/v1'); setApiModel('gpt-4o-mini'); setApiKeyEnv('OPENAI_API_KEY'); }
+    if (kind === 'qwen') { setApiBaseUrl('https://dashscope.aliyuncs.com/compatible-mode/v1'); setApiModel('qwen-plus'); setApiKeyEnv('DASHSCOPE_API_KEY'); }
+    if (kind === 'ollama') { setApiBaseUrl('http://127.0.0.1:11434/v1'); setApiModel('qwen2.5-coder:7b'); setApiKeyEnv('OLLAMA_NO_KEY'); }
   };
 
   useEffect(() => {
@@ -74,7 +100,8 @@ export function NewExperimentPage() {
     return () => clearInterval(t);
   }, [submittedJobId, autoJump]);
 
-  const applyPreset = (kind: 'demo' | 'claude' | 'codex' | 'local' | 'session') => {
+  const applyPreset = (kind: 'demo' | 'claude' | 'codex' | 'local' | 'session' | 'api') => {
+    if (kind === 'api') { applyApiProvider('deepseek'); return; }
     if (kind === 'demo') { setAgent('demo'); return; }
     if (kind === 'session') { setAgent('session'); return; }
     setAgent('command');
@@ -89,7 +116,7 @@ export function NewExperimentPage() {
     try {
       const payload: Record<string, any> = {
         name: name.trim() || undefined,
-        env,
+        env: env === 'custom' ? customEnvSpec.trim() : env,
         seeds,
         holdout_seeds: holdoutSeeds,
         audit_seeds: auditSeeds,
@@ -109,6 +136,17 @@ export function NewExperimentPage() {
         max_env_steps: maxEnvSteps,
         max_api_cost_usd: maxApiCost.trim() ? parseFloat(maxApiCost) : null,
       };
+      if (agent === 'api') {
+        payload.api_model = apiModel;
+        payload.api_base_url = apiBaseUrl;
+        payload.api_key_env = apiKeyEnv;
+        if (apiKey.trim()) payload.api_key = apiKey.trim();
+      }
+      if (constraintsText.trim()) {
+        const parsedC = JSON.parse(constraintsText);
+        if (!parsedC || typeof parsedC !== 'object' || Array.isArray(parsedC)) throw new Error('约束规则必须是 JSON 对象');
+        payload.constraints = parsedC;
+      }
       if (policyMode === 'custom') {
         payload.policy_files = files;
       }
@@ -156,15 +194,30 @@ export function NewExperimentPage() {
         <div className="panel">
           <h2 className="panel-title">1. 环境与初始策略</h2>
           <div className="seg-group mb-md" style={{ width: '100%' }}>
-            <button className={`seg-btn ${env === 'breakout' ? 'active' : ''}`} onClick={() => selectEnv('breakout')}>2D 打砖块（Breakout）</button>
-            <button className={`seg-btn ${env === 'ant' ? 'active' : ''}`} onClick={() => selectEnv('ant')}>3D 四足具身（MuJoCo Ant）</button>
+            <button className={`seg-btn ${env === 'dispatch' ? 'active' : ''}`} onClick={() => selectEnv('dispatch')}>工业排产调度 (dispatch)</button>
+            <button className={`seg-btn ${env === 'breakout' ? 'active' : ''}`} onClick={() => selectEnv('breakout')}>2D 打砖块</button>
+            <button className={`seg-btn ${env === 'ant' ? 'active' : ''}`} onClick={() => selectEnv('ant')}>3D 四足 (MuJoCo Ant)</button>
+            <button className={`seg-btn ${env === 'custom' ? 'active' : ''}`} onClick={() => selectEnv('custom')}>自定义环境插件</button>
           </div>
           <div className="form-row">
             <label>实验名称（可选，英文/数字/短横线）</label>
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder={env === 'ant' ? '例如 ant-gait-01（留空自动生成）' : '例如 breakout-exp-01（留空自动生成）'} />
           </div>
+          {env === 'custom' && (
+            <div className="form-row mb-sm">
+              <label>自定义环境 Python 文件与类名（格式：绝对路径/模块.py:类名，须继承 hlrun.envs.Environment）</label>
+              <input className="mono text-xs" value={customEnvSpec} onChange={(e) => setCustomEnvSpec(e.target.value)} />
+              <span className="muted text-xs">下方策略模板使用 `observation['actions']` 候选动作索引接口，默认模板即可直接对接自定义环境。示例插件路径已预填。</span>
+            </div>
+          )}
           <div className="physics-box text-xs muted mb-md">
-            {env === 'breakout' ? (
+            {env === 'dispatch' ? (
+              <>
+                <div><b className="text-slate">业务场景：</b><code>dispatch</code> 动态工单派工与产线排产（纯 Python 离散事件物理，零依赖）</div>
+                <div className="mt-xs">4 台异构机台（含 1.25x 快机）· 换产品型号有 3 tick 准备时间 · 工单有交期、优先级（加急单价值高）· 动作 = 候选派工/暂缓下标。</div>
+                <div className="mt-xs text-blue">评分 = 完工价值收入 − 拖期罚款 − 换线成本 − 在制品积压损失；隐藏 holdout 模拟旺季订单潮（到达更快、交期更紧）防止规则只适应平稳期。</div>
+              </>
+            ) : env === 'breakout' ? (
               <>
                 <div><b className="text-slate">仿真环境：</b><code>breakout</code>（纯 Python 确定性 2D 物理）</div>
                 <div className="mt-xs">
@@ -191,9 +244,11 @@ export function NewExperimentPage() {
           </div>
           {policyMode === 'template' ? (
             <p className="muted text-sm">
-              {env === 'ant'
-                ? '初始策略为四腿同相小幅晃动（基线 v1，几乎走不动）。离线 DemoAgent 会演示：引入相位步态 → 过驱动摔倒拒绝回滚 → 二阶谐波解耦步态晋升。'
-                : '初始策略只追踪球的当前横坐标（TrackBallController），作为所有后续版本的对比基线 v1。'}
+              {env === 'dispatch' || env === 'custom'
+                ? '默认使用通用候选动作索引模板作为初始策略（FIFO/中间档基线），交由下方选择的 Coding Agent 或模型 API 自主设计业务规则。'
+                : env === 'ant'
+                  ? '初始策略为四腿同相小幅晃动（基线 v1）。'
+                  : '初始策略只追踪球的当前横坐标（TrackBallController），作为所有后续版本的对比基线 v1。'}
             </p>
           ) : (
             <div className="code-editor-box">
@@ -249,6 +304,10 @@ export function NewExperimentPage() {
               <input type="number" step="1" value={maxHoldoutRegression} onChange={(e) => setMaxHoldoutRegression(parseFloat(e.target.value))} disabled={disableHoldout} />
             </div>
           </div>
+          <div className="form-row mt-sm mb-sm">
+            <label>硬性业务约束 JSON（违反任一条一票否决回滚）</label>
+            <input className="mono text-xs" value={constraintsText} onChange={(e) => setConstraintsText(e.target.value)} placeholder='例如 {"kpi_on_time_rate": ">=0.35", "illegal_actions": "<=0"}' />
+          </div>
           <div className="three-col-form mt-sm">
             <div className="form-row">
               <label>沙盒后端</label>
@@ -282,13 +341,44 @@ export function NewExperimentPage() {
       <div className="panel mt-md">
         <h2 className="panel-title">3. Coding Agent 与多分支进化设置</h2>
         <div className="flex-wrap gap-xs mb-md">
-          <button className={`btn btn-sm ${agent === 'session' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('session')}>外部 Coding Agent 会话桥（推荐 HL）</button>
+          <button className={`btn btn-sm ${agent === 'api' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('api')}>模型 API 直连（全自动推荐落地）</button>
+          <button className={`btn btn-sm ${agent === 'session' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('session')}>外部会话桥 (Session)</button>
                     <button className={`btn btn-sm ${agent === 'demo' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('demo')}>内置自检 Agent（预设剧本）</button>
-          <button className={`btn btn-sm ${command.startsWith('claude') ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('claude')}>Claude Code</button>
-          <button className={`btn btn-sm ${command.startsWith('codex') ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('codex')}>Codex CLI</button>
-          <button className={`btn btn-sm ${command.includes('custom_agent') ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('local')}>示例外部脚本</button>
+          <button className={`btn btn-sm ${agent === 'command' && command.startsWith('claude') ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('claude')}>Claude Code</button>
+          <button className={`btn btn-sm ${agent === 'command' && command.startsWith('codex') ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('codex')}>Codex CLI</button>
+          <button className={`btn btn-sm ${agent === 'command' && command.includes('custom_agent') ? 'btn-primary' : 'btn-ghost'}`} onClick={() => applyPreset('local')}>示例外部脚本</button>
         </div>
-        {agent === 'session' ? (
+        {agent === 'api' ? (
+          <div className="mb-md">
+            <div className="flex-wrap gap-xs mb-sm">
+              <button className="btn btn-ghost btn-xs" onClick={() => applyApiProvider('deepseek')}>DeepSeek</button>
+              <button className="btn btn-ghost btn-xs" onClick={() => applyApiProvider('openai')}>OpenAI</button>
+              <button className="btn btn-ghost btn-xs" onClick={() => applyApiProvider('qwen')}>通义千问</button>
+              <button className="btn btn-ghost btn-xs" onClick={() => applyApiProvider('ollama')}>本地 Ollama / vLLM</button>
+            </div>
+            <div className="three-col-form">
+              <div className="form-row">
+                <label>模型名称</label>
+                <input className="mono text-xs" value={apiModel} onChange={(e) => setApiModel(e.target.value)} />
+              </div>
+              <div className="form-row">
+                <label>OpenAI 兼容 Base URL</label>
+                <input className="mono text-xs" value={apiBaseUrl} onChange={(e) => setApiBaseUrl(e.target.value)} />
+              </div>
+              <div className="form-row">
+                <label>API Key 环境变量名</label>
+                <input className="mono text-xs" value={apiKeyEnv} onChange={(e) => setApiKeyEnv(e.target.value)} />
+              </div>
+            </div>
+            <div className="form-row mt-sm">
+              <label>临时 API 密钥（可选；只填环境变量名更安全。此处输入仅保存在后台进程内存，绝不写入磁盘账本）</label>
+              <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="留空则从上面指定的环境变量读取密钥" autoComplete="off" />
+            </div>
+            <div className="info-box text-xs mt-sm">
+              落地机制：平台把证据包与策略完整源码发给模型 → 模型返回文件内容 JSON → 平台检查路径白名单/静态源码审计并直接写入工作树 → 平台根据真实 git diff 自动生成变更清单 → 本地单测与源码审计若失败会自动回喂报错让模型修复（最多 1–2 次）→ 沙盒评估与硬约束门禁（隐藏 holdout 也会校验约束，防止旺季崩盘的规则蒙混过关）→ 记录 token 成本并受总预算保护。
+            </div>
+          </div>
+        ) : agent === 'session' ? (
           <div className="info-box text-sm mb-md">
             真 Heuristic Learning 模式：平台为每轮生成独立策略工作树与证据包（写入 <code>~/.hlrun/hl_sessions/</code> 下对应桥接目录的 <code>TASK.md</code> 和 <code>evidence.json</code>），随后等待外部 Coding Agent 会话改代码并写入 <code>proposal.json</code> 与 <code>DONE</code>，平台自动跑沙盒测试、门禁和版本提交或回滚。适合接入你已有的 Codex / Claude / 自研 Agent 会话。
           </div>

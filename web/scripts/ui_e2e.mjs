@@ -71,6 +71,9 @@ try {
   const newExpName = 'web-ui-' + Math.random().toString(36).slice(2, 7);
   await goHash(page, '/new');
   await page.getByPlaceholder(/例如 breakout-exp-01/).waitFor();
+  await page.getByRole('button', { name: '2D 打砖块', exact: true }).click();
+  await page.getByRole('button', { name: '内置自检 Agent（预设剧本）' }).click();
+  await page.getByPlaceholder(/例如 breakout-exp-01/).waitFor();
   await page.getByPlaceholder(/例如 breakout-exp-01/).fill(newExpName);
   await page.locator('.form-row', { hasText: '最大进化轮数' }).locator('input').fill('2');
   await page.screenshot({ path: path.join(outDir, '02-new-experiment-form.png') });

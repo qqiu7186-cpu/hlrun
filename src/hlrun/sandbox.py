@@ -43,6 +43,16 @@ class CommandOutcome:
     cancelled: bool = False
 
 
+def env_plugin_mounts(env_name: str) -> list[str]:
+    if ":" not in env_name:
+        return []
+    file_part = env_name.rsplit(":", 1)[0]
+    p = Path(file_part)
+    if p.is_file():
+        rp = p.resolve()
+        return ["-v", f"{rp}:{rp}:ro"]
+    return []
+
 class SandboxExecutor:
     """Runs untrusted policy code either in local subprocesses or locked-down Docker containers."""
 
@@ -193,7 +203,7 @@ class SandboxExecutor:
                     "-v", f"{SRC_ROOT}:/opt/hl_src:ro",
                     "-v", f"{output_dir.resolve()}:/out:rw",
                     "-w", "/tmp",
-                ],
+                ] + env_plugin_mounts(env_name),
             ) + [
                 cfg.image, "-I", "-B", "/opt/hl_src/hlrun/worker.py",
                 "--src-root", "/opt/hl_src",
@@ -281,7 +291,7 @@ class SandboxExecutor:
             name = f"hlrun-probe-{os.getpid()}-{uuid.uuid4().hex[:10]}"
             cmd = self._docker_base(
                 name, policy_snapshot,
-                extra_mounts=["-v", f"{SRC_ROOT}:/opt/hl_src:ro", "-v", f"{work_dir.resolve()}:/probe_out:rw", "-w", "/tmp"],
+                extra_mounts=["-v", f"{SRC_ROOT}:/opt/hl_src:ro", "-v", f"{work_dir.resolve()}:/probe_out:rw", "-w", "/tmp"] + env_plugin_mounts(env_name),
             ) + [
                 cfg.image, "-I", "-B", "/opt/hl_src/hlrun/probe_runner.py",
                 "--src-root", "/opt/hl_src", "--policy-dir", "/policy",
@@ -312,7 +322,7 @@ class SandboxExecutor:
             cmd = self._docker_base(
                 name,
                 policy_snapshot,
-                extra_mounts=["-v", f"{SRC_ROOT}:/opt/hl_src:ro", "-w", "/tmp"],
+                extra_mounts=["-v", f"{SRC_ROOT}:/opt/hl_src:ro", "-w", "/tmp"] + env_plugin_mounts(env_name),
             ) + [
                 cfg.image, "-I", "-B", "/opt/hl_src/hlrun/contract_checks.py",
                 "--src-root", "/opt/hl_src", "--policy-dir", "/policy", "--env", env_name,

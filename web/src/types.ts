@@ -73,6 +73,8 @@ export interface RunRow {
   cost_usd?: number;
   signature: string;
   proposal: Proposal;
+  kpis?: Record<string, number>;
+  constraint_violations?: string[];
   episodes?: EpisodeBrief[];
 }
 

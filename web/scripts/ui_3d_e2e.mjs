@@ -78,7 +78,7 @@ try {
 
   // New experiment form env switch to ant
   await page.goto(`${baseUrl}/#/new`, { waitUntil: 'networkidle' });
-  await page.getByRole('button', { name: '3D 四足具身（MuJoCo Ant）' }).click();
+  await page.getByRole('button', { name: '3D 四足 (MuJoCo Ant)' }).click();
   await page.getByText('8 维连续关节力矩向量').waitFor();
   await page.getByRole('button', { name: '自定义初始策略代码' }).click();
   await page.waitForFunction(() => {
@@ -89,6 +89,7 @@ try {
   assert(editorVal.includes('leg_hs'), 'Ant policy controller template loaded in custom editor');
   await page.getByRole('button', { name: '使用内置基线策略' }).click();
   const antExpName = 'web-ant-' + Math.random().toString(36).slice(2, 6);
+  await page.getByRole('button', { name: '内置自检 Agent（预设剧本）' }).click();
   await page.getByPlaceholder(/ant-gait-01/).fill(antExpName);
   await page.locator('.form-row', { hasText: '最大进化轮数' }).locator('input').fill('3');
   await page.screenshot({ path: path.join(outDir, '14-new-ant-experiment-form.png') });

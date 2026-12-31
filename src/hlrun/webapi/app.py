@@ -76,7 +76,7 @@ def _public_run(row: dict[str, Any], include_episodes: bool = False) -> dict[str
         "status", "accepted", "split", "seeds", "score_mean", "score_std", "score_worst", "score_best",
         "success_rate", "timeout_rate", "illegal_actions", "environment_steps", "wall_clock_seconds",
         "tests_passed", "failure_reasons", "complexity_score", "loc", "diagnosis", "hypothesis",
-        "rejection_reason", "created_at", "cost_usd",
+        "rejection_reason", "created_at", "cost_usd", "kpis", "constraint_violations",
     )
     d = {k: row.get(k) for k in keys}
     d["signature"] = proposal.get("signature", "")
@@ -189,7 +189,7 @@ class PlatformHTTPServer(ThreadingHTTPServer):
                     "python": sys.version.split()[0],
                     "web_static_built": (self.web_static_dir / "index.html").exists(),
                     "docker_available": docker_ok,
-                    "environments": ["breakout", "ant"],
+                    "environments": ["breakout", "ant", "dispatch"],
                     "sandbox_backends": ["local", "docker"],
                 },
             )
@@ -343,6 +343,15 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
         mgr, jobs = self._srv.manager, self._srv.jobs
         parts = [unquote(p) for p in path.split("/") if p]
 
+        if path == "/api/agent/env-status":
+            import os as _os
+            self.send_json({
+                "DEEPSEEK_API_KEY": bool(_os.environ.get("DEEPSEEK_API_KEY")),
+                "OPENAI_API_KEY": bool(_os.environ.get("OPENAI_API_KEY")),
+                "DASHSCOPE_API_KEY": bool(_os.environ.get("DASHSCOPE_API_KEY")),
+                "MOONSHOT_API_KEY": bool(_os.environ.get("MOONSHOT_API_KEY")),
+            })
+            return
         if path == "/api/health":
             self.send_json(self._srv.system_info())
             return
@@ -351,9 +360,12 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/template":
             req_env = (query.get("env") or ["breakout"])[0]
-            if req_env not in ("breakout", "ant"):
-                raise ValueError("env must be breakout or ant")
-            template = mgr.default_template(req_env)
+            if ":" in req_env:
+                req_env = "dispatch"
+            if req_env not in ("breakout", "ant", "dispatch"):
+                raise ValueError("env must be breakout, ant or dispatch")
+            from hlrun.sandbox import SRC_ROOT
+            template = SRC_ROOT / "hlrun" / "templates" / ("dispatch_policy" if req_env == "dispatch" else ("ant_policy" if req_env == "ant" else "default_policy"))
             files = {}
             for p in sorted(template.rglob("*")):
                 if p.is_file() and "__pycache__" not in p.parts:
@@ -729,8 +741,8 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
 
     def _validate_improve_params(self, body: dict[str, Any]) -> dict[str, Any]:
         agent_kind = body.get("agent", "demo")
-        if agent_kind not in ("demo", "command", "session"):
-            raise ValueError("agent must be 'demo', 'command' or 'session'")
+        if agent_kind not in ("demo", "command", "session", "api"):
+            raise ValueError("agent must be demo, command, session or api")
         command = str(body.get("command") or "").strip()
         if agent_kind == "command" and not command:
             raise ValueError("command agent requires a non-empty --command command string")
@@ -746,8 +758,22 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
         sandbox = body.get("sandbox")
         if sandbox is not None and sandbox not in ("local", "docker"):
             raise ValueError("sandbox must be local or docker")
+        api_model = str(body.get("api_model") or "deepseek-chat").strip()
+        if len(api_model) > 100:
+            raise ValueError("api_model too long")
+        constraints = body.get("constraints")
+        if constraints is not None and (not isinstance(constraints, dict) or len(constraints) > 30):
+            raise ValueError("constraints must be a JSON object with <= 30 entries")
         return {
             "agent": agent_kind,
+            "api_key": body.get("api_key") or None,
+            "api_model": api_model,
+            "api_base_url": (str(body.get("api_base_url") or "").strip() or None),
+            "api_key_env": (str(body.get("api_key_env") or "OPENAI_API_KEY").strip()),
+            "api_temperature": float(body.get("api_temperature", 0.4)),
+            "api_timeout_sec": float(body.get("api_timeout_sec", 300.0)),
+            "max_test_repairs": max(0, min(3, int(body.get("max_test_repairs", 1)))),
+            "constraints": constraints,
             "session_dir": body.get("session_dir"),
             "command": command,
             "agent_timeout_sec": float(body.get("agent_timeout_sec", 900.0)),
@@ -761,8 +787,10 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
 
     def _post_create_experiment(self, body: dict[str, Any]) -> None:
         env_name = body.get("env", "breakout")
-        if env_name not in ("breakout", "ant"):
-            raise ValueError("Built-in environment must be 'breakout' or 'ant'")
+        if env_name == "mujoco_ant":
+            env_name = "ant"
+        if env_name not in ("breakout", "ant", "dispatch") and ":" not in env_name:
+            raise ValueError("env must be 'breakout', 'ant', 'dispatch' or custom 'path/to/env.py:ClassName'")
         seeds = parse_seeds(body.get("seeds"), DEFAULT_DEV_SEEDS)
         disable_holdout = bool(body.get("disable_holdout", False))
         holdout_seeds = [] if disable_holdout else parse_seeds(body.get("holdout_seeds"), DEFAULT_HOLDOUT_SEEDS)
@@ -816,10 +844,12 @@ class HLRunRequestHandler(BaseHTTPRequestHandler):
             "max_api_cost_usd": body.get("max_api_cost_usd"),
             "max_workers": int(body.get("max_workers", 4)),
             "sandbox_config": sandbox_cfg,
+            "constraints": body.get("constraints") or {},
         }
         improve_params = self._validate_improve_params({**body, "max_iterations": max(1, max_iterations)}) if max_iterations > 0 else {}
         improve_params.pop("sandbox", None)
         improve_params.pop("image", None)
+        improve_params["constraints"] = create_params["constraints"]
 
         params = {"create": create_params, "sandbox": sandbox_backend, "image": body.get("image"), **improve_params}
         if policy_files is not None:

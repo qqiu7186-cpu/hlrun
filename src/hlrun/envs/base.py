@@ -51,6 +51,10 @@ class Environment(ABC):
             "step": index,
         }
 
+    def episode_kpis(self) -> dict[str, float]:
+        """Extra business KPIs returned per episode (merged into experiment.json and evidence)."""
+        return {}
+
     def trajectory_meta(self) -> dict[str, Any]:
         return {
             "view_kind": "2d",

@@ -9,7 +9,7 @@
 
 > **这是一个完整的平台，不只是一个 CLI**：内置交互式 Web 控制台（React + TypeScript）、后台任务队列与并发调度、SSE 实时运行推送、版本谱系对比和并排失败回放查看器。前端已预构建并打包进 Python wheel，**安装后一条 `hlrun web` 即可启动整个平台，无需 Node 环境**。
 >
-> **内置双环境闭环**：既包含零依赖的 2D Breakout 离散动作示例，也包含基于 **MuJoCo 4.2 的 3D 四足具身控制示例（Ant，8 维连续力矩动作）**，支持可拖拽旋转视角的 3D 骨骼回放与物理域偏移（domain shift）隐藏门禁。
+> **开箱即用与生产落地**：内置 **工业排产调度（`dispatch`，零依赖业务场景）**、2D Breakout 和 3D MuJoCo 四足（`ant`）三大环境，并支持**接入任意自定义 Python 环境文件**（`path/to/env.py:ClassName`）；内置 **OpenAI 兼容模型 API 直连**（DeepSeek / OpenAI / 通义 / Ollama / vLLM）、**业务硬约束一票否决门禁**（含隐藏域偏移留出校验）与 Docker 一键部署。
 
 ![HLRun Web 控制台总览（2D + 3D 双环境）](docs/screenshots/10-overview-3d.png)
 
@@ -27,7 +27,7 @@
 
 > **真实 HL 实验实录（非硬编码剧本）**：[`docs/REAL_HL_EXPERIMENT.md`](docs/REAL_HL_EXPERIMENT.md) —— 由独立的真实 LLM Coding Agent 会话通过 `session` 桥接连续迭代 Breakout：自主发现轨迹预测与破循环击球，后又自行用 BFS 证明部分种子首球物理极限并主动选择 `refactor` 压缩代码复杂度；全新 50 个未见种子通关率从 **8% 提升到 84%**、超时率 **36% → 0%**。
 
-**[English quick summary](#english-quick-start)** ｜ [原型源码级调研](docs/PROTOTYPES.md) ｜ [架构与契约](docs/ARCHITECTURE.md) ｜ [安全模型](docs/SECURITY.md) ｜ [Agent 接入指南](docs/AGENT_INTEGRATION.md) ｜ [路线图](docs/ROADMAP.md)
+**[English quick summary](#english-quick-start)** ｜ [原型源码级调研](docs/PROTOTYPES.md) ｜ [架构与契约](docs/ARCHITECTURE.md) ｜ [安全模型](docs/SECURITY.md) ｜ [落地与接入手册](docs/DEPLOYMENT.md) ｜ [Agent 接入指南](docs/AGENT_INTEGRATION.md) ｜ [路线图](docs/ROADMAP.md)
 
 ---
 
@@ -174,6 +174,30 @@ hlrun agent improve latest --max-iterations 5
 
 ---
 
+## 生产落地：接入你自己的业务与模型 API
+
+如果你的目标不是看演示，而是把 HL 用到自己的产线、排产、库存、调度或仿真控制上，直接按这四步走（详见 **[落地与生产部署手册 `docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)**）：
+
+1. **包装你的业务系统为 `Environment`**：继承 `hlrun.envs.Environment` 实现 `reset / step / is_valid_action` 和 `episode_kpis()`（业务 KPI 会自动进入实验报告与约束门禁）。可以直接选内置的 `dispatch`（异构机台排产，含换线成本与旺季订单潮）或 `examples/custom_env_plugin.py`（库存补货插件）上手，也可以传任意 `自定义文件.py:类名`。
+2. **设置业务硬约束 `constraints`**：例如 `{"kpi_on_time_rate": ">=0.50", "illegal_actions": "<=0"}`。候选策略只要违反任意一条，**即使总分变高也一票否决回滚**；隐藏留出集（如旺季高峰负载域偏移）同样校验约束，专门拦截“在 dev 好看、上了高峰就崩”的过拟合规则。
+3. **接模型 API 全自动跑（`--agent api`）**：内置 `OpenAICompatAgent` 兼容 DeepSeek、OpenAI、通义、Ollama、vLLM，平台代模型写文件并自动核对 git diff，单测或源码审计失败自动回喂模型自修复，自动记录 token 成本和美元预算（`--max-api-cost-usd` 超限熔断）。API 密钥只走环境变量或后台内存，**绝不写入磁盘账本**。
+4. **Docker 部署平台**：`docker compose up -d --build`（或 `docker build -f docker/Dockerfile.platform`），挂载持久数据卷后即可在团队内网访问 Web 控制台。
+
+最快体验“接真实模型 API 跑一次排产优化”：
+
+```bash
+export DEEPSEEK_API_KEY="sk-你的密钥"
+
+hlrun experiment create --env dispatch --seeds 1..10 --name prod-dispatch \
+  --constraints '{"kpi_on_time_rate": ">=0.35", "illegal_actions": "<=0"}'
+
+hlrun agent improve prod-dispatch --agent api \
+  --api-model deepseek-chat --api-base-url https://api.deepseek.com/v1 --api-key-env DEEPSEEK_API_KEY \
+  --max-iterations 8
+```
+
+---
+
 ## 60 秒启动完整平台（无需 API Key、无需 Docker）
 
 环境要求：Python ≥ 3.11、Git。
@@ -298,10 +322,12 @@ hlrun agent improve latest --max-iterations 3 --sandbox docker
 | 命令 | 作用 |
 |---|---|
 | `hlrun doctor [--sandbox docker]` | 检查 Python、Git、Docker daemon 和镜像是否就绪 |
-| `hlrun experiment create [--policy DIR] [--seeds 1,2,3] [--name NAME]` | 初始化策略 Git 仓库、跑基线、打 `v1` tag 并封存基线 holdout |
+| `hlrun experiment create --env ENV [--constraints JSON] [--seeds 1,2,3]` | 创建实验（ENV 支持 `breakout` / `ant` / `dispatch` / `文件.py:类名`），设置硬约束与基线 `v1` |
 | `hlrun experiment run latest [--ref v2] [--split dev\|smoke\|holdout\|audit]` | 独立评估某个已提交版本（操作员显式查 holdout 时走封存记录） |
 | `hlrun experiment list` / `hlrun experiment status [ID]` | 列出实验 / 查看完整版本与提案账本 |
-| `hlrun agent improve [ID\|latest] [--max-iterations 5] [--branches 1]` | 执行证据→提案→预检→测试→dev→隐藏留出的进化闭环 |
+| `hlrun agent improve [ID\|latest] --agent api [--api-model deepseek-chat]` | **OpenAI 兼容模型 API 自动演化**（自动写文件、单测自修复、成本记账） |
+| `hlrun agent improve [ID\|latest] --command "claude -p" [--max-iterations 5] [--branches 1]` | 通过无头 Coding Agent CLI 演化（stdin 喂证据，CLI 改代码） |
+| `hlrun agent improve [ID\|latest] --agent session --session-dir DIR` | 通过外部 Coding Agent 会话桥演化（平台写任务与证据，外部会话写代码） |
 | `hlrun compare v1 v2 [-e ID] [--show-diff]` | 指标差值、复杂度差值、git diff 与两组回放路径对比 |
 | `hlrun report [ID\|latest] [--serve]` | 重建 `summary.csv`、`report.md`、静态 `report.html` |
 | `hlrun web [--host 127.0.0.1] [--port 8787] [--max-concurrent-jobs 2]` | **启动完整 Web 平台**（交互式控制台、REST API、SSE、后台任务队列与并发调度） |

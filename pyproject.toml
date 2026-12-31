@@ -35,12 +35,10 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 hlrun = [
-    "templates/default_policy/*.py",
-    "templates/default_policy/*.yaml",
-    "templates/default_policy/tests/*.py",
-    "templates/ant_policy/*.py",
-    "templates/ant_policy/*.yaml",
-    "templates/ant_policy/tests/*.py",
+    "templates/*/*.py",
+    "templates/*/*.yaml",
+    "templates/*/*.md",
+    "templates/*/tests/*.py",
     "assets/mujoco/*.xml",
     "assets/mujoco/LICENSE*",
     "web_static/index.html",

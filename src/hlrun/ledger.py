@@ -28,6 +28,7 @@ class Ledger:
         self.db_path = self.root / "ledger.sqlite"
         self.jsonl_path = self.root / "trials.jsonl"
         self._init_db()
+        self._ensure_columns()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=30)
@@ -89,7 +90,9 @@ class Ledger:
                     experiment_json TEXT,
                     proposal_json TEXT,
                     holdout_json TEXT,
-                    cost_usd REAL NOT NULL DEFAULT 0
+                    cost_usd REAL NOT NULL DEFAULT 0,
+                    kpis_json TEXT,
+                    constraint_violations_json TEXT
                 );
                 CREATE TABLE IF NOT EXISTS holdout_runs (
                     run_id TEXT PRIMARY KEY,
@@ -115,6 +118,14 @@ class Ledger:
                 );
                 """
             )
+
+    def _ensure_columns(self) -> None:
+        with self._db() as conn:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)").fetchall()}
+            if "kpis_json" not in cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN kpis_json TEXT")
+            if "constraint_violations_json" not in cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN constraint_violations_json TEXT")
 
     def next_run_id(self) -> str:
         with self._db() as conn:
@@ -183,6 +194,8 @@ class Ledger:
             "proposal_json": json.dumps(run.get("proposal", {}), ensure_ascii=False),
             "holdout_json": json.dumps(run.get("holdout", {}), ensure_ascii=False) if run.get("holdout") else None,
             "cost_usd": float(run.get("cost_usd", 0.0) or 0.0),
+            "kpis_json": json.dumps(run.get("kpis", {}), ensure_ascii=False) if run.get("kpis") else None,
+            "constraint_violations_json": json.dumps(run.get("constraint_violations", []), ensure_ascii=False) if run.get("constraint_violations") else None,
         }
         with self._db() as conn:
             columns = ", ".join(run_row.keys())
@@ -214,6 +227,7 @@ class Ledger:
                 "success_rate": run.get("success_rate"),
                 "timeout_rate": run.get("timeout_rate"),
                 "failure_reasons": run.get("failure_reasons", {}),
+                "kpis": run.get("kpis", {}),
                 "environment_steps": run_row["environment_steps"],
             },
             "wall_clock_seconds": run_row["wall_clock_seconds"],
@@ -369,6 +383,8 @@ class Ledger:
         d["failure_reasons"] = json.loads(d.pop("failure_reasons_json") or "{}")
         d["proposal"] = json.loads(d.pop("proposal_json") or "{}")
         d["holdout"] = {}
+        d["kpis"] = json.loads(d.get("kpis_json") or "{}")
+        d["constraint_violations"] = json.loads(d.get("constraint_violations_json") or "[]")
         d["accepted"] = bool(d["accepted"])
         d["tests_passed"] = None if d["tests_passed"] is None else bool(d["tests_passed"])
         return d

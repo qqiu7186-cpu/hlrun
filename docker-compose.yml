@@ -1,0 +1,19 @@
+services:
+  hlrun:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.platform
+    ports:
+      - "8787:8787"
+    environment:
+      # Supply API keys via environment (preferred — keys never written to disk by HLRun)
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
+      - MOONSHOT_API_KEY=${MOONSHOT_API_KEY:-}
+    volumes:
+      - hlrun_data:/data
+    restart: unless-stopped
+
+volumes:
+  hlrun_data:

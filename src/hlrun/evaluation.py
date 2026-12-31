@@ -70,6 +70,7 @@ def evaluate_policy(
     run_id: str | None = None,
     progress_callback=None,
     cancel_event=None,
+    constraints: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     def emit(payload: dict[str, Any]) -> None:
         if progress_callback is not None:
@@ -130,12 +131,18 @@ def evaluate_policy(
             summary = json.loads(result_path.read_text(encoding="utf-8"))
         elif summary is None or cancelled_here:
             is_cancel = bool(cancelled_here or (cancel_event is not None and cancel_event.is_set()))
+            stderr_tail = ""
+            stderr_p = logs_dir / f"seed_{seed}.stderr.log"
+            if stderr_p.exists():
+                stderr_tail = stderr_p.read_text(encoding="utf-8", errors="replace")[-2000:]
+            reason = "cancelled" if is_cancel else ("timeout" if tests_timed_out else "sandbox_error")
             summary = {
                 "seed": seed, "score": 0, "steps": 0, "duration_sec": 0.0,
-                "terminated": True, "truncated": False,
-                "termination_reason": "cancelled" if is_cancel else ("timeout" if tests_timed_out else "unit_test_failed"),
+                "terminated": True, "truncated": (reason == "timeout"),
+                "termination_reason": reason,
                 "success": False, "illegal_actions": 0, "direction_flips": 0,
-                "bricks_cleared": 0, "total_bricks": 40, "error": "cancelled by operator" if is_cancel else "sandbox aborted",
+                "bricks_cleared": 0, "total_bricks": 0,
+                "error": ("cancelled by operator" if is_cancel else "sandbox subprocess failed (stderr tail):") + "\n" + stderr_tail,
                 "events": [], "trajectory": str(ep_raw / "trajectory.json"), "final_png": "",
             }
         else:
@@ -209,6 +216,19 @@ def evaluate_policy(
         episodes = list(pool.map(run_seed, seeds))
 
     metrics = summarize_episodes(episodes)
+    kpi_keys: set[str] = set()
+    for ep in episodes:
+        for k, v in (ep.get("kpis") or {}).items():
+            if isinstance(v, (int, float)):
+                kpi_keys.add(k)
+    kpi_means = {
+        k: round(sum(float((ep.get("kpis") or {}).get(k, 0.0)) for ep in episodes) / max(1, len(episodes)), 4)
+        for k in sorted(kpi_keys)
+    }
+    violations = check_constraints(
+        {**metrics, **{f"kpi_{k}": v for k, v in kpi_means.items()}}, constraints
+    ) if constraints else []
+
     result = {
         "run_id": run_id,
         "commit": commit,
@@ -229,6 +249,8 @@ def evaluate_policy(
         "duration_sec": round(time.time() - started, 3),
         "platform": PLATFORM_VERSION,
         "cancelled": bool(cancel_event is not None and cancel_event.is_set()),
+        "kpis": kpi_means,
+        "constraint_violations": violations,
         "episodes": episodes,
     }
     if baseline is not None:
@@ -236,3 +258,51 @@ def evaluate_policy(
         result["delta_vs_baseline"] = compare_metrics(baseline, result)
     (run_dir / "experiment.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
+
+
+def check_constraints(metrics: dict[str, Any], constraints: dict[str, Any] | None) -> list[str]:
+    """Evaluate business hard constraints like {'success_rate>=0.5': True, 'kpi_on_time_rate>=0.5': True, ...}.
+
+    Also accepts a dict of operator strings: {'on_time_rate': '>=0.50', 'illegal_actions': '<=0'}.
+    Returns list of human-readable violation strings (empty = all satisfied).
+    """
+    if not constraints:
+        return []
+    violations: list[str] = []
+    import operator
+    ops = {">=": operator.ge, "<=": operator.le, ">": operator.gt, "<": operator.lt, "==": operator.eq}
+    for expr_key, rule in constraints.items():
+        if isinstance(rule, bool):
+            if not rule:
+                continue
+            expr = str(expr_key)
+            op_str = next((o for o in (">=", "<=", "==", ">", "<") if o in expr), None)
+            if not op_str:
+                continue
+            name, threshold = expr.split(op_str, 1)
+            op_fn = ops[op_str]
+            target = float(threshold)
+        elif isinstance(rule, str):
+            name = str(expr_key).strip()
+            text = rule.strip()
+            op_str = next((o for o in (">=", "<=", "==", ">", "<") if text.startswith(o)), None)
+            if not op_str:
+                continue
+            target = float(text[len(op_str):])
+            op_fn = ops[op_str]
+        else:
+            continue
+        key = name.strip()
+        if not key.startswith("kpi_") and key not in metrics:
+            key_pref = "kpi_" + key
+            if key_pref in metrics:
+                key = key_pref
+        value = metrics.get(key)
+        if value is None:
+            continue
+        try:
+            if not op_fn(float(value), target):
+                violations.append(f"{key}={value} violates {key} {op_str} {target}")
+        except (TypeError, ValueError):
+            violations.append(f"constraint check failed for {key}={value}")
+    return violations
