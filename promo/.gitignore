@@ -1,0 +1,7 @@
+# Generated intermediate & output media files (large binaries distributed via GitHub Releases)
+*.mp4
+*.wav
+concat.txt
+assets_bundle.js
+tts/
+ant3d_clean_shot.png

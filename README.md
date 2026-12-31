@@ -19,6 +19,8 @@
 |---|---|
 | ![排产业务演化曲线](docs/screenshots/18-dispatch-hl-overview.png) | ![3D 四足演化曲线](docs/screenshots/11-ant-3d-overview.png) |
 
+> **▶ 观看宣传片**：[HLRun 通用启发式学习训练平台（72 秒 · 1080p 有声版）](https://github.com/qqiu7186-cpu/hlrun/releases/download/v0.1.0/hlrun_promo.mp4) ｜ [封面与分镜脚本](promo/script_zh.md)
+>
 > **快速导航**：**[English Quick Start & Overview](#english-overview)** ｜ [通用任务规范手册](docs/UNIVERSAL_TASKS.md) ｜ [通用平台与实验实录报告](docs/UNIVERSAL_TRAINING_REPORT.md) ｜ [业务与生产部署手册](docs/DEPLOYMENT.md) ｜ [Agent 接入指南](docs/AGENT_INTEGRATION.md) ｜ [安全模型](docs/SECURITY.md) ｜ [架构与契约](docs/ARCHITECTURE.md) ｜ [贡献指南](CONTRIBUTING.md)
 
 ---
