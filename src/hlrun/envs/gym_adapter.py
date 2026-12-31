@@ -34,9 +34,16 @@ def _flatten_obs(obs: Any) -> list[float]:
         return [0.0]
 
 
-def _np_list(x):
-    import numpy as np
-    return np.asarray(x).flatten().tolist()
+def _np_list(x) -> list[float]:
+    """Flatten numeric sequences without requiring numpy in the caller's Python."""
+    if hasattr(x, "tolist") and not isinstance(x, (list, tuple)):
+        x = x.tolist()
+    if isinstance(x, (list, tuple)):
+        out: list[float] = []
+        for item in x:
+            out.extend(_np_list(item))
+        return out
+    return [float(x)]
 
 
 class GymnasiumEnv(Environment):
@@ -125,19 +132,26 @@ class GymnasiumEnv(Environment):
         if self.is_valid_action(action):
             if self._is_discrete_act:
                 return int(action)
-            import numpy as np
-            arr = np.array(_flatten_obs(action), dtype=self.action_space.dtype).reshape(self.action_space.shape)
-            return arr
+            vals = _np_list(action)
+            try:
+                import numpy as np
+                return np.array(vals, dtype=self.action_space.dtype).reshape(self.action_space.shape)
+            except ImportError:
+                return vals
         self.illegal_actions += 1
         if self._is_discrete_act:
             return 0
-        import numpy as np
-        vals = _flatten_obs(action) if isinstance(action, (list, tuple)) or hasattr(action, "tolist") else []
+        vals = _np_list(action) if isinstance(action, (list, tuple)) or hasattr(action, "tolist") else []
         expected = int(self.action_space.size)
         vals = (vals + [0.0] * expected)[:expected]
-        arr = np.array(vals, dtype=float)
-        arr = np.clip(arr, np.asarray(self.action_space.low).flatten(), np.asarray(self.action_space.high).flatten())
-        return arr.reshape(self.action_space.shape).astype(self.action_space.dtype)
+        lows = _np_list(self.action_space.low)
+        highs = _np_list(self.action_space.high)
+        clipped = [min(max(v, lows[i]), highs[i]) for i, v in enumerate(vals)]
+        try:
+            import numpy as np
+            return np.array(clipped, dtype=float).reshape(self.action_space.shape).astype(self.action_space.dtype)
+        except ImportError:
+            return clipped
 
     def _make_obs_dict(self, raw_obs: Any, info: dict[str, Any] | None = None) -> dict[str, Any]:
         flat = [round(v, 6) for v in _flatten_obs(raw_obs)]
