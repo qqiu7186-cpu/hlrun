@@ -33,4 +33,10 @@ hlrun = "hlrun.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-hlrun = ["templates/default_policy/*.py", "templates/default_policy/*.yaml", "templates/default_policy/tests/*.py"]
+hlrun = [
+    "templates/default_policy/*.py",
+    "templates/default_policy/*.yaml",
+    "templates/default_policy/tests/*.py",
+    "web_static/index.html",
+    "web_static/assets/*",
+]

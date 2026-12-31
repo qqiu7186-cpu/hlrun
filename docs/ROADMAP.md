@@ -36,4 +36,4 @@ HLRun 的第一原则：**先把一个 Breakout 实验做深**（能稳定运行
 - [ ] EnvPool 适配器（用于高速 Atari / MuJoCo 批量 rollout，锁定 OS/NumPy/OpenBLAS 版本并披露 wheel 资产体积）
 - [ ] MuJoCo 连续动作环境（Ant、HalfCheetah、InvertedDoublePendulum 等），策略动作从 `{-1,0,1}` 泛化为有界浮点向量
 - [ ] Linux `bubblewrap` Agent 宿主沙箱后端：在允许 Agent 访问模型 API 网络的同时，从 mount namespace 层面彻底隐藏 `sealed_holdout/` 与其他实验目录（消除宿主机 Agent 越权 `..` 读取的残余风险）
-- [ ] Web 控制台升级为实时运行监控（WebSocket 推送回合进度、并排 diff 与轨迹对比）
+- [x] 交互式 Web 控制台（React + TypeScript）与本地任务调度器：任务配置、队列并发与同一实验串行保护、SSE 实时运行监控、取消与恢复、版本并排 diff、单/双版本 Canvas 同步回放与事件跳帧、手动回滚 champion（注：实时推送采用单向只读的 SSE，比 WebSocket 更轻量且零第三方后端依赖）

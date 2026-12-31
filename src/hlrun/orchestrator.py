@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .agent import AgentClient, CommandAgentClient, DemoAgent, NoMoreProposals
+from .agent import AgentCancelled, AgentClient, CommandAgentClient, DemoAgent, NoMoreProposals
 from .complexity import analyze_policy
 from .evaluation import compare_metrics, evaluate_policy
 from .evidence import build_evidence, write_evidence
@@ -189,6 +189,8 @@ class ExperimentManager:
         stall_abort_after: int = 4,
         max_workers: int = 4,
         experiment_id: str | None = None,
+        progress_callback=None,
+        cancel_event=None,
     ) -> dict[str, Any]:
         if env_name != "breakout":
             raise ValueError(f"Built-in environment currently supports 'breakout' (got {env_name!r}). See docs for custom Environment adapters.")
@@ -265,6 +267,8 @@ class ExperimentManager:
             split="dev",
             sandbox_config=sandbox,
             max_workers=max_workers,
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
         )
         complexity = analyze_policy(snapshot)
         baseline_row = self._row_from_eval(
@@ -382,6 +386,8 @@ class ExperimentManager:
         ref: str = "latest",
         split: str = "dev",
         sandbox_config: SandboxConfig | None = None,
+        progress_callback=None,
+        cancel_event=None,
     ) -> dict[str, Any]:
         exp_dir = self.resolve_experiment(exp_ref)
         manifest = self._load_manifest(exp_dir)
@@ -407,6 +413,7 @@ class ExperimentManager:
                 exp_dir / "sealed_holdout" / run_id, run_id=f"{run_id}-{split}", commit=commit,
                 env_name=manifest["environment"], split=split, sandbox_config=sandbox,
                 max_workers=manifest.get("max_workers", 4),
+                progress_callback=progress_callback, cancel_event=cancel_event,
             )
             result["_experiment_path"] = str(exp_dir / "sealed_holdout" / run_id / "experiment.json")
             ledger.record_holdout(run_id, split, result)
@@ -417,6 +424,7 @@ class ExperimentManager:
             snapshot_dir, eval_seeds, run_dir, run_id=run_id, commit=commit,
             env_name=manifest["environment"], split=split, sandbox_config=sandbox,
             max_workers=manifest.get("max_workers", 4),
+            progress_callback=progress_callback, cancel_event=cancel_event,
         )
         row = self._row_from_eval(
             result, run_id, run_dir, None, self._tag_for_commit(repo, commit),
@@ -472,7 +480,19 @@ class ExperimentManager:
         parent_strategy: str = "best",
         sandbox_config: SandboxConfig | None = None,
         smoke_seeds_count: int = 0,
+        progress_callback=None,
+        cancel_event=None,
     ) -> dict[str, Any]:
+        def emit(payload: dict[str, Any]) -> None:
+            if progress_callback is not None:
+                try:
+                    progress_callback(payload)
+                except Exception:
+                    pass
+
+        def cancelled() -> bool:
+            return cancel_event is not None and cancel_event.is_set()
+
         exp_dir = self.resolve_experiment(exp_ref)
         manifest = self._load_manifest(exp_dir)
         thresholds = manifest["thresholds"]
@@ -492,6 +512,9 @@ class ExperimentManager:
         stall_count = 0
 
         for iteration in range(1, max_iterations + 1):
+            if cancelled():
+                stop_reason = "cancelled"
+                break
             spent_steps = ledger.total_environment_steps()
             spent_cost = ledger.total_api_cost_usd()
             max_steps_budget = budgets.get("max_env_steps")
@@ -506,6 +529,10 @@ class ExperimentManager:
             parent = self._select_parent(ledger, ledger.get_meta("best_run_id", ""), parent_strategy, seed=iteration + spent_steps)
             parent_commit = repo.resolve_commit(parent["git_commit"])
             parent_exp = json.loads(Path(parent["experiment_json"]).read_text(encoding="utf-8"))
+            emit({
+                "type": "iteration_start", "iteration": iteration, "max_iterations": max_iterations,
+                "parent_version": parent["policy_version"], "parent_run_id": parent["run_id"], "branches": branches,
+            })
 
             iter_dir = exp_dir / "iterations" / f"iter_{iteration:03d}_{parent['run_id']}_{datetime.now().strftime('%H%M%S%f')[:12]}"
             iter_dir.mkdir(parents=True, exist_ok=True)
@@ -555,6 +582,11 @@ class ExperimentManager:
                     art = iter_dir / f"agent_branch_{b}"
                     local_client = self._client_for_branch(client, art)
                     try:
+                        local_client.cancel_event = cancel_event
+                    except Exception:
+                        pass
+                    emit({"type": "branch_proposing", "iteration": iteration, "branch_index": b, "branches": branches})
+                    try:
                         ev = dict(evidence_template)
                         ev["branch_index"] = b
                         ev["total_branches"] = branches
@@ -562,15 +594,29 @@ class ExperimentManager:
                         st["proposal_obj"] = proposal_obj
                         st["proposal"] = proposal_obj.to_dict()
                         st["cost_usd"] = float(proposal_obj.cost_usd)
+                        emit({
+                            "type": "branch_proposed", "iteration": iteration, "branch_index": b,
+                            "signature": proposal_obj.signature, "change_type": proposal_obj.change_type,
+                            "hypothesis": proposal_obj.hypothesis[:300], "diagnosis": proposal_obj.diagnosis[:300],
+                            "changed_files": proposal_obj.changed_files,
+                        })
                     except NoMoreProposals:
                         st["no_more_proposals"] = True
                         st["proposal"] = {"diagnosis": "agent signaled convergence", "hypothesis": ""}
+                        emit({"type": "branch_converged", "branch_index": b})
+                    except AgentCancelled:
+                        st["cancelled"] = True
+                        st["proposal"] = {"diagnosis": "cancelled by operator", "hypothesis": ""}
                     except Exception as exc:
                         st["agent_error"] = f"{type(exc).__name__}: {exc}"
                         st["proposal"] = {"diagnosis": "agent call failed", "hypothesis": "", "feedback": st["agent_error"]}
+                        emit({"type": "branch_agent_error", "branch_index": b, "error": st["agent_error"]})
 
                 with ThreadPoolExecutor(max_workers=max(1, min(branches, 4))) as pool:
                     list(pool.map(propose_one, branches_state))
+                if cancelled() or all(st.get("cancelled") for st in branches_state):
+                    stop_reason = "cancelled"
+                    break
                 if all(st.get("no_more_proposals") for st in branches_state):
                     stop_reason = "agent_converged_no_more_proposals"
                     break
@@ -595,6 +641,13 @@ class ExperimentManager:
                             json.dumps({**st["proposal"], "feedback": reason}, ensure_ascii=False, indent=2), encoding="utf-8"
                         )
                         st["proposal"]["feedback"] = reason
+                    emit({
+                        "type": "preflight", "branch_index": st["branch_index"], "run_id": st["run_id"],
+                        "ok": ok, "reason": reason, "changed_files": st["changed_files"],
+                    })
+                if cancelled():
+                    stop_reason = "cancelled"
+                    break
 
                 # 3) Test gate (unit + immutable platform contract/source audit) concurrently.
                 test_passed_states = []
@@ -603,13 +656,18 @@ class ExperimentManager:
                     snap_dir = st["run_dir"] / "policy_snapshot"
                     st["repo"].export_snapshot(snap_dir, ref=None)
                     st["complexity"] = analyze_policy(snap_dir)
-                    passed, feedback = run_tests_gate(SandboxExecutor(sandbox_config), snap_dir, st["run_dir"] / "tests")
+                    emit({"type": "branch_tests_start", "branch_index": st["branch_index"], "run_id": st["run_id"]})
+                    passed, feedback = run_tests_gate(SandboxExecutor(sandbox_config, cancel_event=cancel_event), snap_dir, st["run_dir"] / "tests")
                     st["tests_passed"] = passed
                     st["tests_feedback"] = feedback
+                    emit({"type": "branch_tests_done", "branch_index": st["branch_index"], "run_id": st["run_id"], "passed": passed})
 
                 with ThreadPoolExecutor(max_workers=max(1, min(branches, max_workers_global(manifest)))) as pool:
                     tasks = [st for st in branches_state if st["preflight_ok"]]
                     list(pool.map(test_one, tasks))
+                if cancelled():
+                    stop_reason = "cancelled"
+                    break
                 test_passed_states = [st for st in branches_state if st["preflight_ok"] and st["tests_passed"]]
 
                 # Optional smoke stage for catastrophic candidates before full dev evaluation.
@@ -622,6 +680,8 @@ class ExperimentManager:
                             st["run_dir"] / "policy_snapshot", smoke_seeds, st["run_dir"] / "smoke",
                             run_id=f"{st['run_id']}-smoke", commit="candidate", env_name=manifest["environment"],
                             split="smoke", sandbox_config=sandbox_config, max_workers=1,
+                            progress_callback=lambda ev: emit({**ev, "branch_index": st["branch_index"]}),
+                            cancel_event=cancel_event,
                         )
                         return st["run_id"], r
 
@@ -643,16 +703,30 @@ class ExperimentManager:
                 # 4) Full dev-seed evaluation of surviving branches, bounded total subprocess workers.
                 def eval_one(st: dict[str, Any]) -> None:
                     inner_workers = max(1, manifest.get("max_workers", 4) // max(1, len(test_passed_states)))
+                    emit({"type": "branch_eval_start", "branch_index": st["branch_index"], "run_id": st["run_id"], "seeds": len(manifest["seeds"])})
                     st["eval"] = evaluate_policy(
                         st["run_dir"] / "policy_snapshot", manifest["seeds"], st["run_dir"],
                         run_id=st["run_id"], commit="uncommitted",
                         env_name=manifest["environment"], split="dev", sandbox_config=sandbox_config,
                         max_workers=inner_workers, baseline=baseline_exp, previous_run_id=parent["run_id"],
+                        progress_callback=lambda ev: emit({**ev, "branch_index": st["branch_index"], "candidate_run_id": st["run_id"]}),
+                        cancel_event=cancel_event,
                     )
-                    self._score_dev_gate(st, parent, thresholds)
+                    if not st["eval"].get("cancelled"):
+                        self._score_dev_gate(st, parent, thresholds)
 
                 with ThreadPoolExecutor(max_workers=max(1, min(len(test_passed_states), 4))) as pool:
                     list(pool.map(eval_one, test_passed_states))
+                if cancelled():
+                    for st in branches_state:
+                        self._record_branch(ledger, st, parent["run_id"], accepted=False, version_tag=None, commit=None, rejection_reason=None, cancelled=True)
+                    history.append({
+                        "iteration": iteration, "parent_run_id": parent["run_id"],
+                        "parent_version": parent["policy_version"], "reason": "cancelled", "branches": [],
+                    })
+                    stop_reason = "cancelled"
+                    emit({"type": "cancelled", "iteration": iteration})
+                    break
 
                 evaluated_states = [st for st in test_passed_states if st["eval"] is not None]
                 if evaluated_states:
@@ -776,6 +850,12 @@ class ExperimentManager:
                 }
                 (iter_dir / "decision.json").write_text(json.dumps(iter_decision, ensure_ascii=False, indent=2), encoding="utf-8")
                 history.append(iter_decision)
+                emit({
+                    "type": "gate_decision", "iteration": iteration, "accepted": bool(winner),
+                    "version_tag": new_tag, "champion_version": ledger.get_meta("champion_version"),
+                    "reason": decision_summary_reason, "branches": iter_decision["branches"],
+                    "champion_dev_mean": (ledger.get_run(ledger.get_meta("best_run_id")) or {}).get("score_mean"),
+                })
 
                 if stall_count >= int(budgets.get("stall_abort_after", 4)):
                     stop_reason = "stalledSearch: consecutive iterations failed before dev evaluation"
@@ -787,6 +867,10 @@ class ExperimentManager:
                 repo._git("checkout", "-q", "champion", check=False)
 
         repo.checkout_ref("champion")
+        emit({
+            "type": "improve_finished", "stop_reason": stop_reason,
+            "champion_version": ledger.get_meta("champion_version"), "iterations_run": len(history),
+        })
         return {
             "experiment_dir": str(exp_dir),
             "stop_reason": stop_reason,
@@ -844,8 +928,10 @@ class ExperimentManager:
     def _record_branch(
         self, ledger: Ledger, st: dict[str, Any], parent_run_id: str,
         accepted: bool, version_tag: str | None, commit: str | None, rejection_reason: str | None,
+        cancelled: bool = False,
     ) -> None:
         run_dir = st["run_dir"]
+        run_dir.mkdir(parents=True, exist_ok=True)
         eval_result = st["eval"] or {
             "run_id": st["run_id"],
             "commit": commit or "uncommitted",
@@ -874,9 +960,16 @@ class ExperimentManager:
             status="accepted" if accepted else "rejected",
             cost_usd=st.get("cost_usd", 0.0),
         )
+        if cancelled:
+            row["status"] = "cancelled"
+            row["rejection_reason"] = None
+            ledger.record_run(row)
+            (run_dir / "decision.json").write_text(
+                json.dumps({"accepted": False, "cancelled": True, "reason": "cancelled by operator"}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            return
         if not accepted:
-            # Informational evaluations that never failed a gate shouldn't be recorded as non-candidates here;
-            # branch records are always proposals, so keep rejection_reason populated.
             row["status"] = "rejected"
         ledger.record_run(row)
         ledger.record_decision(

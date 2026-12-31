@@ -258,6 +258,39 @@ def build_parser() -> argparse.ArgumentParser:
         return 0
 
     rep.set_defaults(func=_report)
+
+    web = sub.add_parser("web", help="Start the HLRun Web platform (interactive console, REST API, SSE and job queue)")
+    web.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1 for local use)")
+    web.add_argument("--port", type=int, default=8787, help="Bind port (default 8787)")
+    web.add_argument("--max-concurrent-jobs", type=int, default=2, help="Maximum experiments running concurrently")
+    web.add_argument("--no-browser", action="store_true", help="Do not open a browser window on startup")
+
+    def _web(args):
+        import webbrowser
+        from .webapi.app import make_server
+
+        srv = make_server(args.root, host=args.host, port=args.port, max_concurrent_jobs=args.max_concurrent_jobs)
+        actual_port = srv.server_address[1]
+        url = f"http://{args.host}:{actual_port}/"
+        print(f"HLRun platform running at {url}", flush=True)
+        print(f"  state root : {srv.manager.root}", flush=True)
+        print(f"  jobs       : concurrency={srv.jobs.max_concurrent} (per-experiment FIFO serialization)", flush=True)
+        print("  Press Ctrl+C to stop.", flush=True)
+        if not args.no_browser:
+            threading_timer = __import__("threading").Timer(0.8, lambda: webbrowser.open(url))
+            threading_timer.daemon = True
+            threading_timer.start()
+        try:
+            srv.serve_forever(poll_interval=0.2)
+        except KeyboardInterrupt:
+            print("\nShutting down HLRun platform...", flush=True)
+        finally:
+            srv.close()
+            srv.shutdown()
+            srv.server_close()
+        return 0
+
+    web.set_defaults(func=_web)
     return p
 
 

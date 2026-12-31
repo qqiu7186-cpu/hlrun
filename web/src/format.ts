@@ -1,0 +1,83 @@
+export function fmt(v: number | null | undefined, digits = 1): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return '—';
+  return Number(v).toFixed(digits);
+}
+
+export function fmtSigned(v: number | null | undefined, digits = 1): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return '—';
+  return (v >= 0 ? '+' : '') + Number(v).toFixed(digits);
+}
+
+export function fmtPct(v: number | null | undefined): string {
+  if (v === null || v === undefined) return '—';
+  return `${Math.round(v * 100)}%`;
+}
+
+export function fmtCompact(v: number | null | undefined): string {
+  if (v === null || v === undefined) return '—';
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+  return String(v);
+}
+
+export const REASON_LABELS: Record<string, string> = {
+  missed_ball: '漏球',
+  timeout: '超时未通关',
+  cleared: '通关清台',
+  policy_error: '策略异常',
+  unit_test_failed: '测试未通过',
+  sandbox_error: '沙盒异常',
+  cancelled: '已取消',
+};
+
+export function reasonLabel(r?: string | null): string {
+  if (!r) return '—';
+  return REASON_LABELS[r] || r;
+}
+
+export function reasonClass(r?: string | null): string {
+  if (r === 'cleared') return 'tag-green';
+  if (r === 'missed_ball') return 'tag-red';
+  if (r === 'timeout') return 'tag-amber';
+  return 'tag-slate';
+}
+
+export const CHANGE_LABELS: Record<string, string> = {
+  baseline: '基线',
+  structural: '结构改进',
+  scalar: '参数调整',
+  refactor: '重构简化',
+  operator_eval: '手动评估',
+};
+
+export function changeLabel(c?: string): string {
+  return CHANGE_LABELS[c || ''] || c || '—';
+}
+
+export function statusBadge(status: string): { label: string; cls: string } {
+  switch (status) {
+    case 'running':
+      return { label: '运行中', cls: 'badge-blue' };
+    case 'queued':
+      return { label: '排队中', cls: 'badge-slate' };
+    case 'cancelling':
+      return { label: '取消中', cls: 'badge-amber' };
+    case 'succeeded':
+      return { label: '已完成', cls: 'badge-green' };
+    case 'failed':
+      return { label: '失败', cls: 'badge-red' };
+    case 'cancelled':
+      return { label: '已取消', cls: 'badge-amber' };
+    case 'interrupted':
+      return { label: '已中断·可恢复', cls: 'badge-purple' };
+    default:
+      return { label: status, cls: 'badge-slate' };
+  }
+}
+
+export function reasonColorClass(r?: string | null): string {
+  if (r === 'missed_ball') return 'text-red';
+  if (r === 'timeout') return 'text-amber';
+  if (r === 'cleared') return 'text-green';
+  return '';
+}

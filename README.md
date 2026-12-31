@@ -7,6 +7,18 @@
 ![Runtime Dependencies: 0](https://img.shields.io/badge/Runtime%20Dependencies-0-brightgreen)
 [![CI Tests](https://img.shields.io/badge/CI-unittest%20%2B%20offline%20demo-blue)](#测试)
 
+> **这是一个完整的平台，不只是一个 CLI**：内置交互式 Web 控制台（React + TypeScript）、后台任务队列与并发调度、SSE 实时运行推送、版本谱系对比和并排失败回放查看器。前端已预构建并打包进 Python wheel，**安装后一条 `hlrun web` 即可启动整个平台，无需 Node 环境**。
+
+![HLRun Web 控制台总览](docs/screenshots/01-overview.png)
+
+### 界面预览（真实无头 Chrome 截图）
+
+| 任务配置与运行监控（SSE 实时进度与日志） | 版本曲线、Champion 指标与失败分类 |
+|---|---|
+| ![实时任务监控](docs/screenshots/03-monitor-live.png) | ![实验概览与版本](docs/screenshots/04-experiment-overview.png) |
+| **新旧版本逐种子与代码 Diff 对比** | **同一 seed 双版本并排同步回放** |
+| ![版本对比](docs/screenshots/06-compare.png) | ![并排回放](docs/screenshots/08-replay-compare.png) |
+
 **[English quick summary](#english-quick-start)** ｜ [原型源码级调研](docs/PROTOTYPES.md) ｜ [架构与契约](docs/ARCHITECTURE.md) ｜ [安全模型](docs/SECURITY.md) ｜ [Agent 接入指南](docs/AGENT_INTEGRATION.md) ｜ [路线图](docs/ROADMAP.md)
 
 ---
@@ -65,19 +77,35 @@ policy/
 
 ---
 
-## 60 秒跑通（无需 API Key、无需 Docker）
+## 60 秒启动完整平台（无需 API Key、无需 Docker）
 
 环境要求：Python ≥ 3.11、Git。
 
 ```bash
 git clone <this-repo-url> hlrun && cd hlrun
 python3 -m venv .venv && source .venv/bin/activate
-pip install -e .
+pip install -e .            # 仓库已预置构建好的前端静态资源，pip 会直接打包它们
 # 完全离线或空 venv 无 setuptools 时，也可以零安装直接运行：
 #   export PYTHONPATH=src
 #   python3 -m hlrun doctor
 # （下文所有 `hlrun ...` 命令等价替换为 `python3 -m hlrun ...`）
 
+# 启动 Web 平台：浏览器自动打开 http://127.0.0.1:8787/
+hlrun web
+
+# 若只想在后台无界面启动，可加 --no-browser --port 8787
+```
+
+在 Web 控制台里你可以：
+
+1. 点 **「新建实验任务」**：选种子分层、门禁阈值、沙盒类型（local / docker）、预算和 Agent（离线 DemoAgent 或 `claude -p` / `codex exec -`），甚至可以直接在网页里编辑初始策略模板代码；点击创建后自动跳入运行监控页。
+2. 在 **「运行与任务监控」** 里通过 SSE 实时观察每个分支的提案、测试、逐个 seed 得分和门禁决定；随时点 **「取消」**（平台会在 ~0.2s 内强杀策略/Agent 进程组和 Docker 容器并回滚到 `champion`）或 **「恢复 / 续跑」**（服务重启中断的任务也会自动标记为可恢复）。
+3. 在 **「概览与版本」/「版本对比 Diff」** 里看 champion 曲线、被拒绝回滚的红点、Agent 修改假设、测试通过率和并排高亮 `git diff`，还能手动把 `champion` 指针回滚到任意历史采纳版本。
+4. 在 **「失败回放查看器」** 里选失败 seed 播放、拖进度、点物理事件跳帧，或开启 **「新旧版本同步对比回放」** 把 `v1` 和 `v3` 放在同一条时间轴上并排比较挡板行为。
+
+### CLI 离线快速跑通（与 Web 平台共用同一个状态账本）
+
+```bash
 # 1. 环境自检
 hlrun doctor
 
@@ -95,7 +123,7 @@ hlrun compare v1 v2
 hlrun report latest --serve --port 8765   # 打开 http://127.0.0.1:8765/report.html
 ```
 
-也可以直接跑用户最初设想的命令形态（默认不指定 `--policy` 时使用内置模板；也可 `--policy ./heuristic_system` 指向你自己的策略目录）：
+也支持经典命令行工作流（默认不指定 `--policy` 时使用内置模板；也可 `--policy ./heuristic_system` 指向你自己的策略目录）：
 
 ```bash
 hlrun experiment create --env breakout --policy ./src/hlrun/templates/default_policy --seeds 1,2,3,4,5
@@ -178,7 +206,8 @@ hlrun agent improve latest --max-iterations 3 --sandbox docker
 | `hlrun experiment list` / `hlrun experiment status [ID]` | 列出实验 / 查看完整版本与提案账本 |
 | `hlrun agent improve [ID\|latest] [--max-iterations 5] [--branches 1]` | 执行证据→提案→预检→测试→dev→隐藏留出的进化闭环 |
 | `hlrun compare v1 v2 [-e ID] [--show-diff]` | 指标差值、复杂度差值、git diff 与两组回放路径对比 |
-| `hlrun report [ID\|latest] [--serve]` | 重建 `summary.csv`、`report.md`、`report.html` 并可启动本地预览 |
+| `hlrun report [ID\|latest] [--serve]` | 重建 `summary.csv`、`report.md`、静态 `report.html` |
+| `hlrun web [--host 127.0.0.1] [--port 8787] [--max-concurrent-jobs 2]` | **启动完整 Web 平台**（交互式控制台、REST API、SSE、后台任务队列与并发调度） |
 
 全局参数 `--root <dir>` 指定实验状态目录（默认当前目录 `.hlrun/`，已加入 `.gitignore`），`--json` 输出 JSON。
 
@@ -229,6 +258,33 @@ hlrun agent improve latest --max-iterations 3 --sandbox docker
 
 ---
 
+## Web 平台 API 与前端开发
+
+平台后端由纯标准库 `ThreadingHTTPServer` 提供（与零运行时依赖原则一致），默认只绑定本机 `127.0.0.1`：
+
+- `GET /api/overview`、`GET /api/experiments`、`GET /api/experiments/{id}`：总览、实验列表与详情（含运行记录、谱系和仅操作员可见的留出指标）。
+- `POST /api/experiments`：提交“创建实验 + 进化”后台任务（支持 `policy_files` 自定义初始代码、门禁阈值、种子与预算）；同步做参数校验（重叠种子、语法错误、越权路径返回 400）。
+- `POST /api/experiments/{id}/improve`、`POST .../evaluate`、`POST .../rollback`：提交继续进化、手动评估或手动回滚 champion。
+- `GET /api/jobs`、`GET /api/jobs/{id}`、`POST /api/jobs/{id}/cancel`、`POST .../resume`：任务队列查询、取消与恢复。
+- `GET /api/events`：SSE 全局实时事件流（提案、测试、seed 得分、门禁决定与任务状态变更）。
+- `GET /api/experiments/{id}/compare?from=v1&to=v2`、`.../versions/{ref}`、`.../runs/{rid}/episodes/{seed}/trajectory`：对比、版本详情（含 diff 与源码文件）和原生回放轨迹 JSON。
+
+前端源码在 `web/`（React 19 + TypeScript + Vite + lucide-react），只有修改前端界面时才需要 Node ≥20：
+
+```bash
+# 修改 web/src 后重新构建，产物直接输出到 src/hlrun/web_static/
+cd web && npm ci && npm run build
+
+# 开发模式（Vite 热更新，代理 /api 到 127.0.0.1:8787）
+npm run dev
+
+# 真实无头 Chrome 浏览器端到端测试（自动截图到 docs/screenshots/）
+# 需先在一个终端运行：hlrun web --no-browser
+npm run test:e2e
+```
+
+> 提交 PR 时请一并提交更新后的 `src/hlrun/web_static/` 产物（CI 会检查已提交产物与源码构建结果一致），这样 `pip install` 的用户无需 Node 也能使用最新控制台。
+
 ## 测试
 
 ```bash
@@ -262,7 +318,13 @@ HLRUN_DOCKER_TESTS=1 HLRUN_DOCKER_IMAGE=python:3.12-slim \
 - Append-only `trials.jsonl` + SQLite WAL index, Git DAG lineage with version tags and automatic rollback, parallel `--branches` competition, complexity-penalized `refactor` tasks, and offline interactive HTML replays.
 
 ```bash
-pip install -e . --no-build-isolation
+pip install -e .
+hlrun web   # open http://127.0.0.1:8787/ for the full interactive platform (or run headless with --no-browser)
+```
+
+CLI-only flow:
+
+```bash
 hlrun doctor
 hlrun experiment create --env breakout --seeds 1..10 --name demo
 hlrun agent improve latest --max-iterations 5   # deterministic offline DemoAgent

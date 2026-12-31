@@ -5,3 +5,5 @@ __pycache__/
 .hlrun/
 build/
 dist/
+web/node_modules/
+web/dist/

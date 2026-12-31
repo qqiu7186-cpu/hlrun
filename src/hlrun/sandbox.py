@@ -39,13 +39,15 @@ class CommandOutcome:
     stderr_path: str
     backend: str
     network_isolated: bool
+    cancelled: bool = False
 
 
 class SandboxExecutor:
     """Runs untrusted policy code either in local subprocesses or locked-down Docker containers."""
 
-    def __init__(self, config: SandboxConfig | None = None):
+    def __init__(self, config: SandboxConfig | None = None, cancel_event=None):
         self.config = config or SandboxConfig()
+        self.cancel_event = cancel_event
 
     def _set_limits(self) -> None:
         cfg = self.config
@@ -93,6 +95,7 @@ class SandboxExecutor:
         stderr_path.parent.mkdir(parents=True, exist_ok=True)
         start = time.monotonic()
         timed_out = False
+        cancelled = False
         with stdout_path.open("w", encoding="utf-8") as out_f, stderr_path.open("w", encoding="utf-8") as err_f:
             if self.config.backend == "docker" and docker_container_name:
                 proc = subprocess.Popen(
@@ -105,21 +108,33 @@ class SandboxExecutor:
                 )
             else:
                 proc = self._popen_local(command, cwd, out_f, err_f)
-            try:
-                rc = proc.wait(timeout=timeout_sec)
-            except subprocess.TimeoutExpired:
-                timed_out = True
+            deadline = start + timeout_sec
+            rc: int | None = None
+            while True:
+                if self.cancel_event is not None and self.cancel_event.is_set():
+                    cancelled = True
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                try:
+                    rc = proc.wait(timeout=min(0.2, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if timed_out or cancelled:
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):
                     proc.kill()
                 proc.wait(timeout=5)
-                rc = proc.returncode if proc.returncode is not None else -9
+            rc = proc.returncode if proc.returncode is not None else (rc if rc is not None else -9)
             # RLIMIT_CPU soft limit delivers SIGXCPU: CPU-time limit exceeded is a timeout.
             sigxcpu = getattr(signal, "SIGXCPU", 24)
             if not timed_out and rc in (-sigxcpu, 128 + sigxcpu):
                 timed_out = True
-            if timed_out and docker_container_name:
+            if (timed_out or cancelled) and docker_container_name:
                 subprocess.run(
                     ["docker", "rm", "-f", docker_container_name],
                     stdout=subprocess.DEVNULL,
@@ -134,6 +149,7 @@ class SandboxExecutor:
             stderr_path=str(stderr_path),
             backend=self.config.backend,
             network_isolated=self.config.backend == "docker",
+            cancelled=cancelled,
         )
 
     def _docker_base(self, name: str, policy_snapshot: Path, extra_mounts: list[str] | None = None) -> list[str]:

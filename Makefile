@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: test docker-test demo doctor install
+.PHONY: test docker-test demo doctor install web web-build
 
 install:
 	$(PYTHON) -m pip install -e .
@@ -13,6 +13,12 @@ test:
 
 docker-test:
 	HLRUN_DOCKER_TESTS=1 PYTHONPATH=src $(PYTHON) -m unittest discover -s tests -v
+
+web-build:
+	cd web && npm install && npm run build
+
+web:
+	PYTHONPATH=src $(PYTHON) -m hlrun web --no-browser
 
 demo:
 	PYTHONPATH=src $(PYTHON) -m hlrun experiment create --seeds 1..10 --name demo

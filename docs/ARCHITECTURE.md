@@ -4,12 +4,15 @@
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
-│  报告与控制台层  report.py / cli.py                       │
-│  summary.csv · report.md · report.html · 交互式 HTML 回放  │
+│  Web 实验控制台  web/ (React + TypeScript, web_static)    │
+│  任务配置 · 运行监控 · 版本对比与 diff · 并排回放 · 证据   │
+│  + CLI 与静态报告 (cli.py, report.py)                     │
 └───────────────────────────┬──────────────────────────────┘
-                            │
+                            │ REST JSON / SSE (webapi/app.py)
 ┌───────────────────────────▼──────────────────────────────┐
-│  实验编排层  orchestrator.py (ExperimentManager)          │
+│  实验编排与任务调度层  JobManager (jobs.py)                │
+│  有界并发 · 同实验 FIFO 串行 · 取消与断点恢复 · 持久化事件 │
+│  进化编排 ExperimentManager (orchestrator.py)             │
 │  多分支 worktree · 级联门禁 · 预算/停滞保护 · champion 指针 │
 └───────────────────────────┬──────────────────────────────┘
                             │
@@ -122,7 +125,25 @@ class Environment(ABC):
 - **`holdout_runs` 表 + `sealed_holdout/` 目录（0700）**：封存留出与审计集分数，与 Agent 可见证据物理分离。
 - **`summary.csv` 与 `report.md/html`**：每次都从账本重新生成（派生产物，永不手工改）。
 
-## 7. 复杂度指标
+## 7. 平台控制平面：任务队列、REST API 与 SSE
+
+代码位于 `src/hlrun/webapi/`（后端）和 `web/`（React + TypeScript 前端，构建产物输出到 `src/hlrun/web_static/` 随 wheel 分发）。
+
+### JobManager 调度保证
+
+1. **有界并发 + 每实验串行**：`max_concurrent` 限制全局同时执行的 job 数（默认 2）；`exp_key` 保证指向同一实验的多个任务（包括以 `latest` 提交的任务，提交时先解析成具体 `experiment_id` 再入队）严格串行，不共享同一 Git 工作树。
+2. **异步非阻塞提交**：`POST /api/experiments` 或 `/improve` 立即返回 `202` 和 `job_id`；调度循环（100ms 轮询）按 FIFO 取出可执行任务交给独立 worker 线程执行。实验内部的回合评估仍通过子进程/容器并行。
+3. **实时进度与 SSE**：`orchestrator.improve`、`evaluate_policy` 与 `SandboxExecutor` 支持 `progress_callback` 和 `cancel_event`。每次提案、预检、单测、seed 完成和门禁决定都会：
+   - 追加写入 `platform_jobs/<job_id>/events.jsonl`（带单调递增 `seq`）；
+   - 更新 `job.json` 中的 `progress`、`log_lines`、`decisions`；
+   - 推送给所有订阅了 `GET /api/events` 的浏览器 `EventSource`。前端对高频 `seed_completed` 做 250ms 节流渲染，对 `job_status` 变更做零延迟立即刷新。
+4. **取消与恢复**：
+   - `SandboxExecutor._execute` 每 0.2s 轮询 `cancel_event`，置位后立即向子进程组发送 `SIGKILL`（Docker 后端额外执行 `docker rm -f`）；
+   - `CommandAgentClient` 通过 `Popen` + 后台 `communicate` 线程运行外部 Coding Agent，同样支持取消时杀死整个 Agent 进程组；
+   - 取消发生在 dev 评估途中时，不会进行版本晋升或污染 `dead_ends`（这些行状态记为 `cancelled`、`rejection_reason=None`），主仓库最终 `finally` 切回 `champion` 并清理全部临时 worktree。
+5. **中断恢复**：平台进程重启时，磁盘上仍处于 `queued/running/cancelling` 的任务会被标记为 `interrupted`、`resumable=true`；点击「恢复 / 续跑」会在当前实验已有的 `champion` 和账本基础上创建一个新的 `improve`/`evaluate` 任务（保留原命令、分支数等参数）。
+
+## 8. 复杂度指标
 
 `complexity.py` 用标准库 `ast` 计算所有非 `tests/` 的策略 `.py` 文件：
 

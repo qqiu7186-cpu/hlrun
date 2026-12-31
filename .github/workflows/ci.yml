@@ -5,6 +5,24 @@ on:
   pull_request:
 
 jobs:
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build React console (reproducible npm ci)
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Verify committed prebuilt assets are up to date
+        run: |
+          git diff --exit-code -- src/hlrun/web_static || (echo "Run 'cd web && npm run build' and commit updated web_static assets." && exit 1)
+
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -18,9 +36,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install package (editable, zero runtime deps)
         run: python -m pip install -e .
-      - name: Run unit and end-to-end tests
+      - name: Run unit, evolution and web-platform tests
         run: python -m unittest discover -s tests -v
-      - name: Offline CLI smoke demo
+      - name: Offline CLI smoke demo and Web server static/API check
         run: |
           hlrun doctor
           hlrun experiment create --seeds 1..10 --name ci-demo --root /tmp/hlrun-ci

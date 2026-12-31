@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
+import signal
 import subprocess
+import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
@@ -17,6 +20,10 @@ VALID_CHANGE_TYPES = {"structural", "scalar", "refactor"}
 
 class NoMoreProposals(RuntimeError):
     """Raised by an AgentClient when it judges the search converged / out of ideas."""
+
+
+class AgentCancelled(RuntimeError):
+    """Raised when a running external agent command is cancelled by the operator."""
 
 
 @dataclass
@@ -169,6 +176,7 @@ class CommandAgentClient(AgentClient):
         self.timeout_sec = float(timeout_sec)
         self.artifact_dir = Path(artifact_dir) if artifact_dir else None
         self.last_trace: dict[str, Any] = {}
+        self.cancel_event = None
 
     def propose(self, evidence: dict[str, Any], repo_path: Path, branch_index: int = 0) -> StructuredChange:
         prompt = build_agent_prompt(evidence, branch_index=branch_index)
@@ -187,34 +195,63 @@ class CommandAgentClient(AgentClient):
             cmd = self.command
 
         start = time.monotonic()
-        try:
-            proc = subprocess.run(
-                cmd,
-                shell=use_shell,
-                cwd=str(repo_path),
-                input=None if "{prompt_file}" in str(self.command) and use_shell else prompt,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                timeout=self.timeout_sec,
-            )
-        except subprocess.TimeoutExpired as exc:
-            (art_dir / "agent_stderr.txt").write_text(str(exc), encoding="utf-8")
-            raise TimeoutError(f"Agent command exceeded {self.timeout_sec}s timeout") from exc
+        use_input = not ("{prompt_file}" in str(self.command) and use_shell)
+        proc = subprocess.Popen(
+            cmd,
+            shell=use_shell,
+            cwd=str(repo_path),
+            stdin=subprocess.PIPE if use_input else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            start_new_session=True,
+        )
+        comm_result: dict[str, tuple[str, str]] = {}
+
+        def _comm():
+            try:
+                comm_result["out"] = proc.communicate(input=prompt if use_input else None)
+            except Exception as exc:  # pragma: no cover
+                comm_result["error"] = (str(exc), "")  # type: ignore
+
+        t = threading.Thread(target=_comm, daemon=True)
+        t.start()
+        deadline = start + self.timeout_sec
+        cancelled = False
+        while t.is_alive():
+            t.join(timeout=0.2)
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                cancelled = True
+                break
+            if time.monotonic() > deadline:
+                break
+        if cancelled or t.is_alive():
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                proc.kill()
+            t.join(timeout=5)
+            (art_dir / "agent_stderr.txt").write_text("cancelled by operator" if cancelled else "timeout", encoding="utf-8")
+            if cancelled:
+                raise AgentCancelled("Agent command cancelled by operator")
+            raise TimeoutError(f"Agent command exceeded {self.timeout_sec}s timeout")
+        out, err = comm_result.get("out", ("", ""))
+        rc = proc.returncode if proc.returncode is not None else 1
 
         duration = round(time.monotonic() - start, 3)
-        (art_dir / "agent_stdout.txt").write_text(proc.stdout or "", encoding="utf-8")
-        (art_dir / "agent_stderr.txt").write_text(proc.stderr or "", encoding="utf-8")
-        self.last_trace = {"duration_sec": duration, "returncode": proc.returncode, "artifact_dir": str(art_dir)}
-        if proc.returncode != 0 and not (proc.stdout and proc.stdout.strip().startswith("{")):
-            raise RuntimeError(f"Agent command exited {proc.returncode}: {(proc.stderr or proc.stdout)[-800:]}")
+        (art_dir / "agent_stdout.txt").write_text(out or "", encoding="utf-8")
+        (art_dir / "agent_stderr.txt").write_text(err or "", encoding="utf-8")
+        self.last_trace = {"duration_sec": duration, "returncode": rc, "artifact_dir": str(art_dir)}
+        if rc != 0 and not (out and out.strip().startswith("{")):
+            raise RuntimeError(f"Agent command exited {rc}: {(err or out)[-800:]}")
 
-        raw = extract_json_object(proc.stdout or "")
+        raw = extract_json_object(out or "")
         if "cost_usd" not in raw:
-            match = re.search(r'"total_cost_usd"\s*:\s*([0-9.]+)', proc.stdout or "")
+            match = re.search(r'"total_cost_usd"\s*:\s*([0-9.]+)', out or "")
             if match:
                 raw["cost_usd"] = float(match.group(1))
-        raw["agent_stdout_tail"] = (proc.stdout or "")[-3000:]
+        raw["agent_stdout_tail"] = (out or "")[-3000:]
         return StructuredChange.from_dict(raw)
 
 
